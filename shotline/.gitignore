@@ -1,0 +1,5 @@
+Shotline.xcodeproj/
+Info.plist
+build/
+build-sim/
+shots/

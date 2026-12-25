@@ -1,0 +1,369 @@
+import AVFoundation
+import AVKit
+import PhotosUI
+import SwiftUI
+
+struct CameraView: View {
+    @StateObject private var camera = CameraModel()
+    @Environment(\.scenePhase) private var scenePhase
+    @AppStorage("grid") private var grid = true
+    @AppStorage("suggest") private var suggest = true
+    @State private var look = Look.original
+    @State private var pose: String?
+    @State private var picked: PhotosPickerItem?
+    @State private var thumbnail = UIImage(contentsOfFile: CameraView.thumbnailURL.path)
+    @State private var pinchStart: CGFloat?
+    @State private var drag: Drag?
+
+    private enum Drag { case resize(anchor: CGPoint), move(CGRect), draw(CGPoint) }
+
+    static let thumbnailURL = URL.cachesDirectory.appending(path: "last.jpg")
+    private static let poses = ["figure.stand", "figure.wave", "figure.arms.open", "figure.walk", "figure.cooldown"]
+
+    private var isFree: Bool { camera.phase == .idle || camera.phase == .framed }
+
+    var body: some View {
+        VStack(spacing: 0) {
+            topBar
+            preview
+            Text(camera.hint)
+                .font(.footnote.weight(.medium))
+                .foregroundStyle(camera.phase == .idle ? Color.secondary : .accent)
+                .padding(.top, 10)
+            Spacer(minLength: 8)
+            tools
+            bottomBar
+        }
+        .background(.black)
+        .onAppear { camera.suggestsFrames = suggest; camera.start(); showDemo() }
+        .onChange(of: suggest) { camera.suggestsFrames = suggest }
+        .onChange(of: scenePhase) {
+            if scenePhase == .active, camera.shot == nil { camera.start() }
+            if scenePhase == .background { camera.stop() }
+        }
+        .onChange(of: camera.shot?.id) { if camera.shot != nil { camera.stop() } }
+        .onChange(of: picked) {
+            guard let item = picked else { return }
+            picked = nil
+            Task {
+                if let data = try? await item.loadTransferable(type: Data.self), let image = Renderer.load(data) {
+                    camera.shot = Shot(image: image)
+                } else {
+                    camera.hint = "Couldn't open that photo."
+                }
+            }
+        }
+        .fullScreenCover(item: $camera.shot, onDismiss: { camera.cancelFraming(); camera.start() }) { shot in
+            EditorView(image: shot.image, look: look) { saved in
+                thumbnail = saved
+                try? saved.jpegData(compressionQuality: 0.8)?.write(to: Self.thumbnailURL)
+            }
+        }
+        .onCameraCaptureEvent { event in if event.phase == .ended { camera.shutter() } }
+        .sensoryFeedback(trigger: camera.phase) { _, new in
+            switch new { case .guiding: .impact; case .framed: .success; default: nil }
+        }
+    }
+
+    private func showDemo() {
+        #if targetEnvironment(simulator)
+        switch Demo.screen {
+        case "guide":
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1) {
+                camera.beginSizing()
+                camera.box = Geometry.box(around: CGRect(x: 125, y: 305, width: 25, height: 25),
+                                          aspect: camera.ratio.value, in: camera.previewSize)
+                camera.lock()
+            }
+        case .some: camera.shot = Shot(image: Demo.image)
+        case nil: break
+        }
+        #endif
+    }
+
+    // MARK: Bars
+
+    private var topBar: some View {
+        HStack(spacing: 22) {
+            Menu {
+                Picker("Shape", selection: $camera.ratio) { ForEach(Ratio.allCases) { Text($0.rawValue).tag($0) } }
+            } label: {
+                Label(camera.ratio.rawValue, systemImage: "rectangle.portrait").labelStyle(.titleAndIcon)
+            }
+            .disabled(!isFree)
+            Spacer()
+            Button { camera.flash = camera.flash == .off ? .auto : camera.flash == .auto ? .on : .off } label: {
+                Image(systemName: camera.flash == .off ? "bolt.slash" : camera.flash == .auto ? "bolt.badge.automatic" : "bolt.fill")
+                    .foregroundStyle(camera.flash == .off ? .white : .accent)
+            }
+            .accessibilityLabel("Flash")
+            Menu {
+                Picker("Look for new photos", selection: $look) { ForEach(Look.allCases) { Text($0.rawValue).tag($0) } }
+            } label: {
+                Image(systemName: "camera.aperture").foregroundStyle(look == .original ? .white : .accent)
+            }
+            .accessibilityLabel("Look for new photos")
+            Menu {
+                Toggle("Grid", isOn: $grid)
+                Toggle("Suggest a frame", isOn: $suggest)
+            } label: { Image(systemName: "ellipsis").frame(width: 28, height: 28) }
+            .accessibilityLabel("More")
+        }
+        .font(.subheadline.weight(.semibold))
+        .foregroundStyle(.white)
+        .padding(.horizontal, 20)
+        .frame(height: 44)
+    }
+
+    private var tools: some View {
+        HStack(spacing: 34) {
+            Button { camera.timer = camera.timer == 0 ? 3 : camera.timer == 3 ? 10 : 0 } label: {
+                HStack(spacing: 4) {
+                    Image(systemName: "timer")
+                    if camera.timer > 0 { Text("\(camera.timer)s").font(.footnote.bold()) }
+                }
+                .foregroundStyle(camera.timer == 0 ? .white : .accent)
+                .frame(minWidth: 44, minHeight: 44)
+            }
+            .accessibilityLabel("Timer")
+            Button {
+                let next = pose.flatMap { Self.poses.firstIndex(of: $0) }.map { $0 + 1 } ?? 0
+                pose = next < Self.poses.count ? Self.poses[next] : nil
+            } label: {
+                Image(systemName: pose ?? "figure.wave")
+                    .foregroundStyle(pose == nil ? .white : .accent)
+                    .frame(minWidth: 44, minHeight: 44)
+            }
+            .accessibilityLabel("Pose guide")
+        }
+        .font(.body)
+    }
+
+    private var bottomBar: some View {
+        HStack {
+            PhotosPicker(selection: $picked, matching: .images) {
+                Group {
+                    if let thumbnail { Image(uiImage: thumbnail).resizable().scaledToFill() }
+                    else { Image(systemName: "photo").foregroundStyle(.white) }
+                }
+                .frame(width: 48, height: 48)
+                .background(.white.opacity(0.12))
+                .clipShape(.rect(cornerRadius: 10))
+            }
+            .accessibilityLabel("Edit a photo from your library")
+            Spacer()
+            Button { camera.shutter() } label: {
+                ZStack {
+                    Circle().strokeBorder(.white, lineWidth: 4)
+                    Circle().fill(.white).padding(7).scaleEffect(camera.isCapturing ? 0.85 : 1)
+                    if camera.countdown != nil { Image(systemName: "stop.fill").foregroundStyle(.black) }
+                }
+                .frame(width: 74, height: 74)
+            }
+            .accessibilityLabel("Take photo")
+            Spacer()
+            framingButton
+        }
+        .buttonStyle(.plain)
+        .padding(.horizontal, 48)
+        .padding(.bottom, 14)
+    }
+
+    private var framingButton: some View {
+        let active = camera.phase == .sizing || camera.phase == .guiding
+        let icon = active ? "xmark" : camera.phase == .framed ? "arrow.clockwise" : "sparkles"
+        return Button { active ? camera.cancelFraming() : camera.beginSizing() } label: {
+            Image(systemName: icon)
+                .font(.title3.weight(.semibold))
+                .foregroundStyle(active ? .white : .accent)
+                .frame(width: 56, height: 56)
+                .background(active ? Color.white.opacity(0.12) : .accent.opacity(0.16), in: .circle)
+        }
+        .accessibilityLabel(active ? "Cancel framing" : "Frame a subject")
+    }
+
+    // MARK: Preview
+
+    private var preview: some View {
+        Color.black
+            .aspectRatio(camera.ratio.value, contentMode: .fit)
+            .overlay { feed }
+            .overlay { if grid { Grid3().stroke(.white.opacity(0.22), lineWidth: 0.7) } }
+            .overlay {
+                if let pose {
+                    Image(systemName: pose).resizable().scaledToFit().foregroundStyle(.white.opacity(0.35)).padding(50)
+                }
+            }
+            .overlay { FramingOverlay(phase: camera.phase, box: camera.box) }
+            .overlay {
+                if let n = camera.countdown {
+                    Text("\(n)").font(.system(size: 110, weight: .bold)).foregroundStyle(.white).shadow(radius: 8)
+                }
+            }
+            .contentShape(.rect)
+            .gesture(framingDrag)
+            .simultaneousGesture(pinch)
+            .overlay(alignment: .bottom) { if isFree { zoomBar.padding(.bottom, 14) } }
+            .clipped()
+            .onGeometryChange(for: CGSize.self) { $0.size } action: { camera.previewSize = $0 }
+            .frame(maxWidth: .infinity)
+    }
+
+    @ViewBuilder private var feed: some View {
+        switch camera.access {
+        case .ready:
+            #if targetEnvironment(simulator)
+            Image(decorative: Renderer.cgImage(Demo.image)!, scale: 1).resizable().scaledToFill()
+                .scaleEffect(max(camera.zoom, 1))
+            #else
+            PreviewLayerView(layer: camera.previewLayer)
+            #endif
+        case .denied:
+            VStack(spacing: 14) {
+                Text("Camera access is off.")
+                Link("Open Settings", destination: URL(string: UIApplication.openSettingsURLString)!).foregroundStyle(.accent)
+            }
+        case .unavailable: Text("No camera found.")
+        case .unknown: EmptyView()
+        }
+    }
+
+    private var zoomBar: some View {
+        let selected = Geometry.nearestPreset(to: camera.zoom, in: camera.presets)
+        return HStack(spacing: 4) {
+            ForEach(camera.presets, id: \.self) { preset in
+                let isOn = preset == selected
+                Button { camera.setZoom(preset, animated: true) } label: {
+                    Text(Self.label(isOn ? camera.zoom : preset))
+                        .font(.caption.bold().monospacedDigit())
+                        .foregroundStyle(isOn ? .accent : .white)
+                        .frame(minWidth: 38, minHeight: 38)
+                        .background(.black.opacity(isOn ? 0.55 : 0.25), in: .circle)
+                }
+            }
+            Button { camera.flip() } label: {
+                Image(systemName: "arrow.triangle.2.circlepath.camera").font(.footnote).foregroundStyle(.white)
+                    .frame(width: 38, height: 38)
+            }
+            .accessibilityLabel("Switch camera")
+        }
+        .buttonStyle(.plain)
+        .padding(4)
+        .background(.black.opacity(0.3), in: .capsule)
+    }
+
+    static func label(_ zoom: CGFloat) -> String {
+        let text = String(format: "%.1f", zoom)
+        if text.hasPrefix("0.") { return text.dropFirst() + "x" }
+        return (text.hasSuffix(".0") ? String(text.dropLast(2)) : text) + "x"
+    }
+
+    // MARK: Gestures
+
+    private var pinch: some Gesture {
+        MagnifyGesture()
+            .onChanged { value in
+                let start = pinchStart ?? camera.zoom
+                pinchStart = start
+                camera.pinch(to: start * value.magnification)
+            }
+            .onEnded { _ in pinchStart = nil }
+    }
+
+    private var framingDrag: some Gesture {
+        DragGesture(minimumDistance: 0)
+            .onChanged { v in
+                guard camera.phase == .sizing else { return }
+                let start = v.startLocation, size = camera.previewSize
+                if drag == nil {
+                    if let b = camera.box, hypot(b.maxX - start.x, b.maxY - start.y) < 32 {
+                        drag = .resize(anchor: b.origin)
+                    } else if let b = camera.box, b.contains(start) {
+                        drag = .move(b)
+                    } else {
+                        drag = .draw(start)
+                    }
+                }
+                guard hypot(v.translation.width, v.translation.height) > 8 else { return }
+                switch drag {
+                case .resize(let anchor), .draw(let anchor):
+                    camera.box = Geometry.box(anchor: anchor, to: v.location, aspect: camera.ratio.value, in: size)
+                case .move(let b): camera.box = Geometry.moved(b, by: v.translation, in: size)
+                case nil: break
+                }
+            }
+            .onEnded { v in
+                defer { drag = nil }
+                let tapped = hypot(v.translation.width, v.translation.height) <= 8
+                if camera.phase == .sizing {
+                    // A tap on empty space is not a frame; a tap on the suggested one accepts it.
+                    if tapped, case .draw = drag { return }
+                    if drag != nil { camera.lock() }
+                } else if tapped, isFree {
+                    camera.focus(at: v.location)
+                }
+            }
+    }
+}
+
+private struct Grid3: Shape {
+    func path(in r: CGRect) -> Path {
+        Path { p in
+            for i in 1...2 {
+                let x = r.width * CGFloat(i) / 3, y = r.height * CGFloat(i) / 3
+                p.move(to: CGPoint(x: x, y: 0)); p.addLine(to: CGPoint(x: x, y: r.height))
+                p.move(to: CGPoint(x: 0, y: y)); p.addLine(to: CGPoint(x: r.width, y: y))
+            }
+        }
+    }
+}
+
+private struct FramingOverlay: View {
+    let phase: CameraModel.Phase
+    let box: CGRect?
+
+    var body: some View {
+        GeometryReader { geo in
+            let middle = CGPoint(x: geo.size.width / 2, y: geo.size.height / 2)
+            if phase == .guiding, let box {
+                Path { $0.move(to: CGPoint(x: box.midX, y: box.midY)); $0.addLine(to: middle) }
+                    .stroke(.accent, style: StrokeStyle(lineWidth: 3, lineCap: .round, dash: [0.1, 8]))
+            }
+            if phase == .guiding || phase == .framed {
+                Image(systemName: "plus").font(.title3).foregroundStyle(phase == .framed ? .green : .accent).position(middle)
+            }
+            if let box {
+                RoundedRectangle(cornerRadius: min(12, box.width / 4))
+                    .stroke(.accent, lineWidth: 3)
+                    .frame(width: box.width, height: box.height)
+                    .position(x: box.midX, y: box.midY)
+                if phase == .sizing {
+                    Circle().fill(.accent).stroke(.black, lineWidth: 2).frame(width: 16, height: 16)
+                        .position(x: box.maxX, y: box.maxY)
+                }
+            }
+        }
+        .allowsHitTesting(false)
+    }
+}
+
+private struct PreviewLayerView: UIViewRepresentable {
+    let layer: AVCaptureVideoPreviewLayer
+
+    final class Host: UIView {
+        override func layoutSubviews() {
+            super.layoutSubviews()
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            layer.sublayers?.first?.frame = bounds
+            CATransaction.commit()
+        }
+    }
+
+    func makeUIView(context: Context) -> Host {
+        let view = Host()
+        view.layer.addSublayer(layer)
+        return view
+    }
+    func updateUIView(_ view: Host, context: Context) {}
+}

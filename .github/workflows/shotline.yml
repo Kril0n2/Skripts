@@ -1,0 +1,54 @@
+name: Shotline iPhone app
+on:
+  push:
+    paths: ["shotline/**", ".github/workflows/shotline.yml"]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: macos-26
+    timeout-minutes: 40
+    defaults:
+      run:
+        working-directory: shotline
+    steps:
+      - uses: actions/checkout@v4
+      - run: brew install xcodegen && xcodegen
+      - name: Build the installable app
+        run: |
+          set -o pipefail
+          xcodebuild -version
+          xcodebuild -project Shotline.xcodeproj -scheme Shotline -configuration Release \
+            -destination 'generic/platform=iOS' -derivedDataPath build CODE_SIGNING_ALLOWED=NO build | grep -E 'error:|warning:|BUILD'
+          mkdir -p build/Payload
+          cp -R build/Build/Products/Release-iphoneos/Shotline.app build/Payload/
+          cd build && zip -qry Shotline.ipa Payload
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Shotline-ipa
+          path: shotline/build/Shotline.ipa
+          if-no-files-found: error
+      - name: Test
+        run: |
+          set -o pipefail
+          SIM=$(xcrun simctl list devices available -j | python3 -c "import json,sys; d=json.load(sys.stdin)['devices']; print([x['udid'] for k,v in d.items() if 'iOS' in k for x in v if x['name'].startswith('iPhone') and 'Pro' in x['name'] and 'Max' not in x['name']][-1])")
+          echo "SIM=$SIM" >> "$GITHUB_ENV"
+          xcodebuild -project Shotline.xcodeproj -scheme Shotline -destination "id=$SIM" -derivedDataPath build-sim \
+            CODE_SIGNING_ALLOWED=NO test | grep -E 'error:|Test Case|Executed|TEST'
+      - name: Screenshots
+        run: |
+          xcrun simctl bootstatus "$SIM" -b
+          xcrun simctl install "$SIM" build-sim/Build/Products/Debug-iphonesimulator/Shotline.app
+          mkdir -p shots
+          for s in camera guide editor adjust effects; do
+            args=(); [ $s = camera ] || args=(-demo $s)
+            xcrun simctl launch --terminate-running-process "$SIM" com.personal.Shotline "${args[@]}"
+            sleep 8
+            xcrun simctl io "$SIM" screenshot shots/$s.png
+          done
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: screenshots
+          path: shotline/shots
