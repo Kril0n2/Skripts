@@ -44,8 +44,9 @@ enum BestShot {
         func rules(_ crop: CGRect) -> Double {
             let drawn = scene.attention.share(in: scaled(crop, by: unit))
             let share = Double(crop.width * crop.height / (area.width * area.height))
-            let framed = composition(crop, subjects: found, area: area) + 0.3 * (drawn - 0.5 * share)
-            return framing * framed + pixels.light(in: scaled(crop, by: unit)).score
+            let framed = composition(crop, subjects: found, area: area)
+            // Where the eye goes: an empty patch of sky scores low here, however pretty.
+            return framing * framed + 0.45 * (drawn - 0.5 * share) + pixels.light(in: scaled(crop, by: unit)).score
         }
         func judged(_ crop: CGRect, _ rules: Double) -> Scored {
             Scored(crop: crop, score: rules + beauty * appeal(of: cut(crop, from: image)))
@@ -93,7 +94,7 @@ enum BestShot {
         // 3. Offer runners-up only when they are different and nearly as good.
         let sorted = finalists.sorted { $0.score > $1.score }
         let worthShowing = different(sorted, overlap: 0.35, limit: 3).enumerated()
-            .filter { $0.offset == 0 || $0.element.score > max(sorted[0].score - 0.3, 0.5) }.map(\.element)
+            .filter { $0.offset == 0 || $0.element.score > max(sorted[0].score - 0.45, 0.4) }.map(\.element)
         return worthShowing.enumerated().compactMap { rank, shot in
             let whole = found.filter { shot.crop.contains($0.rect) }
             let big = found.filter { isTooBig($0, in: area, aspect: aspect) }
@@ -127,7 +128,7 @@ enum BestShot {
         if faces > 1 { out.append("everyone's in frame") }
         if let light {
             if light.color > 0.6 { out.append("rich color") }
-            if light.contrast > 0.75, light.blown < 0.03 { out.append("striking light") }
+            if light.contrast > 0.75, light.blown < 0.06 { out.append("striking light") }
         }
         if let s = subject {
             let x = (s.midX - crop.minX) / crop.width
@@ -137,7 +138,8 @@ enum BestShot {
             if fill > 0.45 { out.append("fills the frame") } else if fill < 0.3 { out.append("room to breathe") }
         }
         if closeUp, subject == nil { out += ["fills the frame", "strong detail"] }
-        if !clipped, !closeUp { out.append(subject == nil ? "clean, simple scene" : "nothing cut off") }
+        if !clipped, !closeUp, subject != nil { out.append("nothing cut off") }
+        if let light, light.messyEdge < 0.25 { out.append("clean edges") }
         if out.isEmpty { out.append("top photo score") }
         let text = out.prefix(2).joined(separator: " · ")
         return capitalized(text)
@@ -192,12 +194,12 @@ enum BestShot {
 
     private static func capitalized(_ text: String) -> String { text.prefix(1).uppercased() + text.dropFirst() }
 
-    private static let backdrop: Set<String> = ["sky", "grass", "land", "water", "water_body", "ground", "road", "path", "floor", "wall"]
+    private static let backdrop: Set<String> = ["building", "tower", "sky", "grass", "land", "water", "water_body", "ground", "road", "path", "floor", "wall"]
     private static let vague: Set<String> = [
         "animal", "mammal", "canine", "feline", "ungulates", "outdoor", "structure", "material", "people", "adult", "clothing",
         "plant", "land", "wood_processed", "wood_natural", "textile", "conveyance", "vehicle", "machine", "raptor", "liquid", "food",
         "consumer_electronics", "container", "furniture", "tool", "art", "interior_room", "blue_sky", "cloudy", "daytime", "document",
-        "printed_page", "foliage", "sports_equipment", "recreation", "toy", "luggage", "bag",
+        "printed_page", "foliage", "sports_equipment", "recreation", "portal", "toy", "luggage", "bag",
     ]
 
     struct Scored { var crop: CGRect; var score: Double }
@@ -278,7 +280,10 @@ enum BestShot {
             let overlap = crop.intersection(s.rect)
             if isTooBig(s, in: area, aspect: crop.width / crop.height) {
                 // A building that can't fit is worth a close view: the more of the frame it fills, the better.
-                let value = s.weight * 0.8 * min(cover(of: crop, by: s.rect) / 0.7, 1)
+                // Shaving off just the tip looks like a mistake, though.
+                let shaved = Double((crop.minY - s.rect.minY) / s.rect.height)
+                let slip = shaved > 0.005 && shaved < 0.2 ? 0.5 : 1
+                let value = s.weight * 0.8 * slip * min(cover(of: crop, by: s.rect) / 0.7, 1)
                 whole.append(value)
                 if value > main { main = value; mainWeight = s.weight }
                 continue
