@@ -119,7 +119,7 @@ final class ShotlineTests: XCTestCase {
 
     func testClippingAFaceCostsMoreThanAGroupGains() {
         let area = CGRect(x: 0, y: 0, width: 900, height: 1200)
-        let two = [200, 420].map { BestShot.Subject(rect: CGRect(x: $0, y: 400, width: 100, height: 120), weight: BestShot.faceWeight) }
+        let two = [200, 420].map { BestShot.Subject(rect: CGRect(x: $0, y: 400, width: 100, height: 120), weight: BestShot.faceWeight, name: "person") }
         let both = BestShot.composition(CGRect(x: 100, y: 200, width: 520, height: 693), subjects: two, area: area)
         XCTAssertGreaterThan(both, BestShot.composition(CGRect(x: -50, y: 200, width: 520, height: 693), subjects: two, area: area))
     }

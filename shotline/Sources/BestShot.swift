@@ -36,9 +36,8 @@ enum BestShot {
         let pixels = Pixels(image)
         let found = scene.subjects.map { Subject(rect: scaled($0.rect, by: size), weight: $0.weight, name: $0.name) }
             .filter { area.intersection($0.rect).width > 0 }
-        // With nobody in it, it's a scenery photo: light, colour and overall beauty matter more than any one object.
-        let isScenery = !found.contains { !$0.name.isEmpty }
-        let framing = isScenery ? 0.6 : 1.0, light = isScenery ? 1.0 : 0.4, beauty = isScenery ? 1.2 : 0.7
+        // The most beautiful picture wins, whether or not there's anyone in it.
+        let framing = 0.6, beauty = 1.2
         let unit = CGSize(width: 1 / size.width, height: 1 / size.height)
         let minWidth = area.width / max(zoomRoom, 1.2)
 
@@ -46,7 +45,7 @@ enum BestShot {
             let drawn = scene.attention.share(in: scaled(crop, by: unit))
             let share = Double(crop.width * crop.height / (area.width * area.height))
             let framed = composition(crop, subjects: found, area: area) + 0.3 * (drawn - 0.5 * share)
-            return framing * framed + light * pixels.light(in: scaled(crop, by: unit)).score
+            return framing * framed + pixels.light(in: scaled(crop, by: unit)).score
         }
         func judged(_ crop: CGRect, _ rules: Double) -> Scored {
             Scored(crop: crop, score: rules + beauty * appeal(of: cut(crop, from: image)))
@@ -54,7 +53,7 @@ enum BestShot {
         func timeLeft(_ share: Double) -> Bool { Date().timeIntervalSince(start) < budget * share }
 
         // 1. The cheap rules rank everything; the photo-quality model then judges a varied set of leaders.
-        let ranked = candidates(subjects: found.map(\.rect), in: area, aspect: aspect, minWidth: minWidth, dense: isScenery)
+        let ranked = candidates(subjects: found.map(\.rect), in: area, aspect: aspect, minWidth: minWidth)
             .map { Scored(crop: $0, score: rules($0)) }.sorted { $0.score > $1.score }
         var pool: [Scored] = []
         progress("Comparing shots…")
@@ -65,7 +64,16 @@ enum BestShot {
 
         progress("Checking light and color…")
         // 2. Nudge and resize the best few, keeping whatever scores higher.
-        var finalists = different(pool.sorted { $0.score > $1.score }, overlap: 0.35, limit: 3)
+        // Only one shot per person or pet, so the others show something else.
+        func star(_ crop: CGRect) -> Int? {
+            found.indices.filter { !found[$0].name.isEmpty && crop.contains(found[$0].rect) }.max { found[$0].weight < found[$1].weight }
+        }
+        var stars: Set<Int> = []
+        let varied = pool.sorted { $0.score > $1.score }.filter { shot in
+            guard let s = star(shot.crop) else { return true }
+            return stars.insert(s).inserted
+        }
+        var finalists = different(varied, overlap: 0.35, limit: 3)
         for step in [0.12, 0.06, 0.03] as [CGFloat] {
             for i in finalists.indices {
                 let from = finalists[i].crop
@@ -100,7 +108,7 @@ enum BestShot {
             return Result(crop: scaled(shot.crop, by: unit), anchor: scaled(anchor, by: unit), score: shot.score,
                           sees: title(whole) ?? label(of: picture),
                           why: reasons(crop: shot.crop, subject: inside, faces: faces, clipped: clipped, closeUp: closeUp,
-                                       light: isScenery ? pixels.light(in: scaled(shot.crop, by: unit)) : nil),
+                                       light: pixels.light(in: scaled(shot.crop, by: unit))),
                           tip: tip(for: Renderer.average(picture)))
         }
     }
@@ -116,11 +124,11 @@ enum BestShot {
     static func reasons(crop: CGRect, subject: CGRect?, faces: Int, clipped: Bool, closeUp: Bool = false,
                         light: Pixels.Light? = nil) -> String {
         var out: [String] = []
+        if faces > 1 { out.append("everyone's in frame") }
         if let light {
             if light.color > 0.6 { out.append("rich color") }
             if light.contrast > 0.75, light.blown < 0.03 { out.append("striking light") }
         }
-        if faces > 1 { out.append("everyone's in frame") }
         if let s = subject {
             let x = (s.midX - crop.minX) / crop.width
             let fill = max(s.width / crop.width, s.height / crop.height)
@@ -217,7 +225,7 @@ enum BestShot {
     }
 
     /// Crops that put each subject at several sizes on the centre and thirds, then a general sweep.
-    static func candidates(subjects: [CGRect], in area: CGRect, aspect: CGFloat, minWidth: CGFloat, dense: Bool = false) -> [CGRect] {
+    static func candidates(subjects: [CGRect], in area: CGRect, aspect: CGFloat, minWidth: CGFloat) -> [CGRect] {
         var out: [CGRect] = []
         let widest = min(area.width, area.height * aspect)
         func add(width: CGFloat, center: CGPoint) {
@@ -237,8 +245,8 @@ enum BestShot {
                 }
             }
         }
-        let scales: [CGFloat] = dense ? [0.85, 0.7, 0.55, 0.42, 0.3] : [0.6, 0.42, 0.3]
-        let spots: [CGFloat] = dense ? [0.5, 0.35, 0.65, 0.2, 0.8] : [0.5, 0.25, 0.75]
+        let scales: [CGFloat] = [0.85, 0.7, 0.55, 0.42, 0.3]
+        let spots: [CGFloat] = [0.5, 0.35, 0.65, 0.2, 0.8]
         for scale in scales {
             for y in spots {
                 for x in spots {
@@ -284,7 +292,7 @@ enum BestShot {
                 if s.weight >= faceWeight { faces += 1 }
             } else {
                 let cost = s.weight * min(1, inside * 2, (1 - inside) * 4)
-                if s.weight >= faceWeight { cutFaces += cost } else { cuts.append((cost, s.weight)) }
+                if !s.name.isEmpty { cutFaces += cost } else { cuts.append((cost, s.weight)) }
             }
         }
         let company = whole.reduce(0, +) - main
@@ -294,7 +302,7 @@ enum BestShot {
         let share = Double(crop.width / min(area.width, area.height * crop.width / crop.height))
         var score = 1.5 * main + 0.15 * company
         score += 0.12 * min(max(faces - 1, 0), 3)
-        score -= cutCost + 1.5 * cutFaces
+        score -= cutCost + 2.5 * cutFaces
         score -= 0.9 * max(0, share - 0.55)
         score -= 0.12 * max(0, log2(Double(area.width / crop.width) / 8))
         return score
