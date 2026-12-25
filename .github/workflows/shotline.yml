@@ -6,6 +6,22 @@ on:
 permissions:
   contents: read
 jobs:
+  judge:
+    runs-on: macos-15
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: shotline
+    steps:
+      - uses: actions/checkout@v4
+      - name: Try the shot finder on real photos
+        run: |
+          mkdir photos
+          for n in horses giraffe dog eagle person; do
+            curl -fsSL --retry 3 -o photos/$n.jpg https://raw.githubusercontent.com/pjreddie/darknet/master/data/$n.jpg
+          done
+          swiftc -O -swift-version 5 -target arm64-apple-macosx15.0 Sources/{Geometry,Renderer,BestShot}.swift Tools/main.swift -o judge
+          ./judge photos/*.jpg
   build:
     runs-on: ${{ matrix.os }}
     strategy:
@@ -42,11 +58,7 @@ jobs:
           set -o pipefail
           SIM=$(xcrun simctl list devices available -j | python3 -c "import json,sys; d=json.load(sys.stdin)['devices']; print([x['udid'] for k,v in d.items() if 'iOS' in k for x in v if x['name'].startswith('iPhone') and 'Pro' in x['name'] and 'Max' not in x['name']][-1])")
           echo "SIM=$SIM" >> "$GITHUB_ENV"
-          mkdir -p shots/out
-          for n in horses giraffe dog eagle person; do
-            curl -fsSL --retry 3 -o shots/$n.jpg https://raw.githubusercontent.com/pjreddie/darknet/master/data/$n.jpg
-          done
-          TEST_RUNNER_PHOTOS="$PWD/shots" xcodebuild -project Shotline.xcodeproj -scheme Shotline -destination "id=$SIM" -derivedDataPath build-sim \
+          xcodebuild -project Shotline.xcodeproj -scheme Shotline -destination "id=$SIM" -derivedDataPath build-sim \
             CODE_SIGNING_ALLOWED=NO test | grep -E 'error:|Test Case|Executed|TEST|BESTSHOT'
       - name: Screenshots
         if: success() || failure()
