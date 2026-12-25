@@ -228,4 +228,13 @@ final class ShotlineTests: XCTestCase {
         XCTAssertEqual(dated.extent, gray.extent)
         XCTAssertNotEqual(average(dated.cropped(to: CGRect(x: 200, y: 0, width: 100, height: 50))), average(gray))
     }
+
+    func testTurningAwayResetsButSmallMovesDoNot() {
+        func aim(_ degrees: Double) -> SIMD3<Double> { SIMD3(sin(degrees * .pi / 180), 0, cos(degrees * .pi / 180)) }
+        XCTAssertFalse(Geometry.hasTurnedAway(from: aim(0), to: aim(10), zoom: 1))
+        XCTAssertTrue(Geometry.hasTurnedAway(from: aim(0), to: aim(30), zoom: 1))
+        XCTAssertTrue(Geometry.hasTurnedAway(from: aim(0), to: aim(10), zoom: 4))
+        XCTAssertFalse(Geometry.hasTurnedAway(from: aim(0), to: aim(4), zoom: 10))
+        XCTAssertFalse(Geometry.hasTurnedAway(from: aim(20), to: aim(20), zoom: 8))
+    }
 }

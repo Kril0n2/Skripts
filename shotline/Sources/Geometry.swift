@@ -1,4 +1,5 @@
 import CoreGraphics
+import Foundation
 
 /// Pure framing maths. "Normalized" rects are 0...1 with a top-left origin.
 enum Geometry {
@@ -68,6 +69,14 @@ enum Geometry {
         if abs(dy) < abs(dx) / 2 { return "Move your phone \(side)" }
         if abs(dx) < abs(dy) / 2 { return "Move your phone \(way)" }
         return "Move your phone \(side) & \(way)"
+    }
+
+    /// True once the camera points so far from where it was aimed that the subject has left the picture.
+    static func hasTurnedAway(from old: SIMD3<Double>, to new: SIMD3<Double>, zoom: CGFloat) -> Bool {
+        let angle = acos(min(max((old * new).sum(), -1), 1)) * 180 / .pi
+        // At 1x the picture reaches about 27 degrees to each side. Very long zooms get some slack for shaky hands.
+        let reach = atan(0.51 / Double(zoom)) * 180 / .pi
+        return angle > max(reach * 0.9, 5)
     }
 
     static func nearestPreset(to zoom: CGFloat, in presets: [CGFloat]) -> CGFloat? {

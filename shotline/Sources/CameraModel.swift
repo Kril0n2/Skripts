@@ -58,6 +58,7 @@ final class CameraModel: NSObject, ObservableObject {
 
     let session = AVCaptureSession()
     let previewLayer = AVCaptureVideoPreviewLayer()
+    let tilt = Tilt()
     var previewSize = CGSize.zero
     var findsShots = true
     var opensPhoto = true                    // show each photo in the editor after taking it
@@ -74,6 +75,8 @@ final class CameraModel: NSObject, ObservableObject {
     private var zoomLimits: ClosedRange<CGFloat> = 0.5...20
     private var zoomBeforeFraming: CGFloat = 1
     private var alignedFrames = 0
+    private var aim: SIMD3<Double>?          // where the camera pointed when the shot was framed
+    private var awayCount = 0
     private var tracked = CGRect.zero        // normalized
     private var trackOffset = CGSize.zero    // from the tracked subject to the middle of the box
     private var countdownTask: Task<Void, Never>?
@@ -100,6 +103,7 @@ final class CameraModel: NSObject, ObservableObject {
         super.init()
         previewLayer.session = session
         previewLayer.videoGravity = .resizeAspectFill
+        tilt.onAim = { [weak self] in self?.pointed($0) }
     }
 
     private struct Scan { let visible: CGRect, aspect: CGFloat, zoomRoom: CGFloat }
@@ -107,6 +111,7 @@ final class CameraModel: NSObject, ObservableObject {
     // MARK: Session
 
     func start() {
+        tilt.start()
         #if targetEnvironment(simulator)
         access = .ready
         sourceSize = Demo.image.extent.size
@@ -123,6 +128,7 @@ final class CameraModel: NSObject, ObservableObject {
     }
 
     func stop() {
+        tilt.stop()
         cancelCountdown()
         sessionQueue.async { if self.session.isRunning { self.session.stopRunning() } }
     }
@@ -378,7 +384,18 @@ final class CameraModel: NSObject, ObservableObject {
         if alignedFrames >= 4 { zoomIn(on: now.size) }
     }
 
+    /// Moving away from a framed shot puts the camera back to how it was before ✦.
+    private func pointed(_ direction: SIMD3<Double>) {
+        guard phase == .framed, editing == nil, !isCapturing, countdown == nil else { awayCount = 0; return }
+        guard let aim else { self.aim = direction; return }
+        awayCount = Geometry.hasTurnedAway(from: aim, to: direction, zoom: zoom) ? awayCount + 1 : 0
+        // Half a second, so a bump doesn't lose the shot.
+        if awayCount >= 7 { cancelFraming() }
+    }
+
     private func zoomIn(on size: CGSize) {
+        aim = nil
+        awayCount = 0
         stopTracking()
         phase = .framed
         box = nil

@@ -1,6 +1,5 @@
 import AVFoundation
 import AVKit
-import CoreMotion
 import PhotosUI
 import SwiftUI
 
@@ -194,7 +193,7 @@ struct CameraView: View {
         Color.black
             .aspectRatio(camera.ratio.value, contentMode: .fit)
             .overlay { feed }
-            .overlay { if grid { Grid3().stroke(.white.opacity(0.22), lineWidth: 0.7); LevelLine() } }
+            .overlay { if grid { Grid3().stroke(.white.opacity(0.22), lineWidth: 0.7); LevelLine(tilt: camera.tilt) } }
             .overlay {
                 if let pose {
                     Image(systemName: pose).resizable().scaledToFit().foregroundStyle(.white.opacity(0.35)).padding(50)
@@ -367,24 +366,7 @@ private struct ScanRing: View {
 
 /// A line that stays level with the ground: yellow when the phone is straight.
 private struct LevelLine: View {
-    @StateObject private var tilt = Tilt()
-
-    final class Tilt: ObservableObject {
-        @Published var degrees: Double?
-        private let motion = CMMotionManager()
-
-        func start() {
-            guard motion.isDeviceMotionAvailable else { return }
-            motion.deviceMotionUpdateInterval = 1 / 15
-            motion.startDeviceMotionUpdates(to: .main) { [weak self] m, _ in
-                guard let g = m?.gravity else { return }
-                // Pointing almost straight up or down, there is no horizon.
-                let turn = atan2(g.x, -g.y) * 180 / .pi
-                self?.degrees = abs(g.z) > 0.9 ? nil : turn.remainder(dividingBy: 90)
-            }
-        }
-        func stop() { motion.stopDeviceMotionUpdates() }
-    }
+    @ObservedObject var tilt: Tilt
 
     var body: some View {
         ZStack {
@@ -396,8 +378,6 @@ private struct LevelLine: View {
         }
         .allowsHitTesting(false)
         .accessibilityHidden(true)
-        .onAppear { tilt.start() }
-        .onDisappear { tilt.stop() }
     }
 }
 
