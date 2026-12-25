@@ -199,6 +199,19 @@ struct CameraView: View {
             .contentShape(.rect)
             .gesture(framingDrag)
             .simultaneousGesture(pinch)
+            .overlay(alignment: .bottom) {
+                if camera.phase == .guiding, camera.shots.count > 1 {
+                    Button { camera.nextShot() } label: {
+                        Label("Shot \(camera.shotIndex + 1) of \(camera.shots.count)", systemImage: "arrow.right.circle.fill")
+                            .font(.subheadline.weight(.semibold)).foregroundStyle(.white)
+                            .padding(.horizontal, 16).frame(minHeight: 44)
+                            .background(.black.opacity(0.6), in: .capsule)
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityHint("Shows the next shot")
+                    .padding(.bottom, 14)
+                }
+            }
             .overlay(alignment: .bottom) { if isFree { zoomBar.padding(.bottom, 14) } }
             .clipped()
             .onGeometryChange(for: CGSize.self) { $0.size } action: { camera.previewSize = $0 }

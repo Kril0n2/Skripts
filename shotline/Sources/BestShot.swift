@@ -4,38 +4,100 @@ import Vision
 /// Finds the best photo hiding inside a wider frame, using Apple's on-device photo-quality model.
 enum BestShot {
     struct Subject { var rect: CGRect; var weight: Double }
-    struct Result { var crop: CGRect; var anchor: CGRect }   // anchor: the part worth tracking
+    /// Faces are never background: cutting one always costs, and more of them is a better group shot.
+    static let faceWeight = 0.45
 
-    /// Rects are normalized with a top-left origin. `visible` is the part of the image on screen,
-    /// `aspect` is width / height of the photo, `zoomRoom` is how much further the camera can zoom.
-    static func find(in image: CIImage, visible: CGRect, aspect: CGFloat, zoomRoom: CGFloat, budget: TimeInterval = 1.2) -> Result? {
+    struct Result {
+        var crop: CGRect
+        var anchor: CGRect   // the part worth tracking
+        var score = 0.0
+
+        func moved(by d: CGSize) -> Result {
+            Result(crop: crop.offsetBy(dx: d.width, dy: d.height), anchor: anchor.offsetBy(dx: d.width, dy: d.height), score: score)
+        }
+    }
+
+    /// Up to three different shots, best first. Rects are normalized with a top-left origin.
+    /// `visible` is the part of the image on screen, `aspect` is width / height of the photo,
+    /// `zoomRoom` is how much further the camera can zoom.
+    static func find(in image: CIImage, visible: CGRect, aspect: CGFloat, zoomRoom: CGFloat, budget: TimeInterval = 4) -> [Result] {
+        let start = Date()
         let size = image.extent.size
         let area = scaled(visible.intersection(CGRect(x: 0, y: 0, width: 1, height: 1)), by: size)
         let scene = look(at: image)
         let found = scene.subjects.map { Subject(rect: scaled($0.rect, by: size), weight: $0.weight) }
             .filter { area.intersection($0.rect).width > 0 }
         let unit = CGSize(width: 1 / size.width, height: 1 / size.height)
-
-        // Rank everything by the cheap rules, then let the slow model judge only the leaders.
         let minWidth = area.width / max(zoomRoom, 1.2)
-        let ranked = candidates(subjects: found.map(\.rect), in: area, aspect: aspect, minWidth: minWidth)
-            .map { crop -> (crop: CGRect, score: Double) in
-                let drawn = scene.attention.share(in: scaled(crop, by: unit))
-                let share = Double(crop.width * crop.height / (area.width * area.height))
-                return (crop, composition(crop, subjects: found, area: area) + 0.3 * (drawn - 0.5 * share))
-            }
-            .sorted { $0.score > $1.score }
-        let start = Date()
-        var best: (crop: CGRect, score: Double)?
-        for c in ranked.prefix(14) {
-            if best != nil, Date().timeIntervalSince(start) > budget { break }
-            let total = c.score + 0.5 * appeal(of: cut(c.crop, from: image))
-            if total > best?.score ?? -.infinity { best = (c.crop, total) }
+
+        func rules(_ crop: CGRect) -> Double {
+            let drawn = scene.attention.share(in: scaled(crop, by: unit))
+            let share = Double(crop.width * crop.height / (area.width * area.height))
+            return composition(crop, subjects: found, area: area) + 0.3 * (drawn - 0.5 * share)
         }
-        guard let crop = best?.crop else { return nil }
-        let inside = found.filter { crop.contains($0.rect) }.max { $0.weight < $1.weight }?.rect
-        let anchor = inside ?? crop.insetBy(dx: crop.width * 0.2, dy: crop.height * 0.2)
-        return Result(crop: scaled(crop, by: unit), anchor: scaled(anchor, by: unit))
+        func judged(_ crop: CGRect, _ rules: Double) -> Scored {
+            Scored(crop: crop, score: rules + 0.7 * appeal(of: cut(crop, from: image)))
+        }
+        func timeLeft(_ share: Double) -> Bool { Date().timeIntervalSince(start) < budget * share }
+
+        // 1. The cheap rules rank everything; the photo-quality model then judges a varied set of leaders.
+        let ranked = candidates(subjects: found.map(\.rect), in: area, aspect: aspect, minWidth: minWidth)
+            .map { Scored(crop: $0, score: rules($0)) }.sorted { $0.score > $1.score }
+        var pool: [Scored] = []
+        for c in different(ranked, overlap: 0.8, limit: 40) {
+            if !pool.isEmpty, !timeLeft(0.6) { break }
+            pool.append(judged(c.crop, c.score))
+        }
+
+        // 2. Nudge and resize the best few, keeping whatever scores higher.
+        var finalists = different(pool.sorted { $0.score > $1.score }, overlap: 0.35, limit: 3)
+        for step in [0.12, 0.06, 0.03] as [CGFloat] {
+            for i in finalists.indices {
+                let from = finalists[i].crop
+                for (dx, dy, grow) in [(-1, 0, 0), (1, 0, 0), (0, -1, 0), (0, 1, 0), (0, 0, -1), (0, 0, 1)] as [(CGFloat, CGFloat, CGFloat)] {
+                    guard timeLeft(1) else { break }
+                    let center = CGPoint(x: from.midX + dx * step * from.width, y: from.midY + dy * step * from.height)
+                    let crop = fitted(width: from.width * (1 + grow * step), center: center, in: area, aspect: aspect, minWidth: minWidth)
+                    let r = rules(crop)
+                    // The model can add at most 0.7, so skip what cannot win.
+                    guard r + 0.7 > finalists[i].score else { continue }
+                    let tried = judged(crop, r)
+                    if tried.score > finalists[i].score { finalists[i] = tried }
+                }
+            }
+        }
+
+        // 3. Offer runners-up only when they are different and nearly as good.
+        let sorted = finalists.sorted { $0.score > $1.score }
+        return different(sorted, overlap: 0.35, limit: 3).filter { $0.score > sorted[0].score - 0.45 }.map { shot in
+            let inside = found.filter { shot.crop.contains($0.rect) }.max { $0.weight < $1.weight }?.rect
+            let anchor = inside ?? shot.crop.insetBy(dx: shot.crop.width * 0.2, dy: shot.crop.height * 0.2)
+            return Result(crop: scaled(shot.crop, by: unit), anchor: scaled(anchor, by: unit), score: shot.score)
+        }
+    }
+
+    struct Scored { var crop: CGRect; var score: Double }
+
+    /// Keeps the order, dropping anything too similar to an earlier entry.
+    static func different(_ list: [Scored], overlap limit: CGFloat, limit count: Int) -> [Scored] {
+        var kept: [Scored] = []
+        for s in list where kept.count < count && !kept.contains(where: { similarity($0.crop, s.crop) > limit }) { kept.append(s) }
+        return kept
+    }
+
+    /// Shared area over total area: 1 is identical, 0 is separate.
+    static func similarity(_ a: CGRect, _ b: CGRect) -> CGFloat {
+        let i = a.intersection(b)
+        guard !i.isNull else { return 0 }
+        let shared = i.width * i.height
+        return shared / (a.width * a.height + b.width * b.height - shared)
+    }
+
+    static func fitted(width: CGFloat, center: CGPoint, in area: CGRect, aspect: CGFloat, minWidth: CGFloat) -> CGRect {
+        let widest = min(area.width, area.height * aspect)
+        let w = min(max(width, minWidth), widest * 0.92), h = w / aspect
+        return CGRect(x: min(max(center.x - w / 2, area.minX), area.maxX - w),
+                      y: min(max(center.y - h / 2, area.minY), area.maxY - h), width: w, height: h)
     }
 
     /// Crops that put each subject at several sizes on the centre and thirds, then a general sweep.
@@ -43,15 +105,15 @@ enum BestShot {
         var out: [CGRect] = []
         let widest = min(area.width, area.height * aspect)
         func add(width: CGFloat, center: CGPoint) {
-            let w = min(max(width, minWidth), widest * 0.92), h = w / aspect
-            let r = CGRect(x: min(max(center.x - w / 2, area.minX), area.maxX - w),
-                           y: min(max(center.y - h / 2, area.minY), area.maxY - h), width: w, height: h)
+            let r = fitted(width: width, center: center, in: area, aspect: aspect, minWidth: minWidth)
             let isNew = !out.contains { abs($0.midX - r.midX) + abs($0.midY - r.midY) + abs($0.width - r.width) < r.width * 0.08 }
             if isNew { out.append(r) }
         }
-        // A group can be a better picture than any one of its members.
-        let group = subjects.count > 1 ? [subjects.dropFirst().reduce(subjects[0]) { $0.union($1) }] : []
-        for s in subjects + group {
+        // Pairs, and everyone together, can be a better picture than any one of them.
+        var groups: [CGRect] = []
+        for i in subjects.indices { for j in subjects.indices where j > i { groups.append(subjects[i].union(subjects[j])) } }
+        if subjects.count > 2 { groups.append(subjects.dropFirst().reduce(subjects[0]) { $0.union($1) }) }
+        for s in subjects + groups {
             for fill in [0.55, 0.75, 0.35] as [CGFloat] {
                 let w = max(s.width, s.height * aspect) / fill, h = w / aspect
                 for (x, y) in [(0.5, 0.5), (1 / 3, 0.5), (2 / 3, 0.5), (0.5, 0.6), (1 / 3, 0.6), (2 / 3, 0.6)] as [(CGFloat, CGFloat)] {
@@ -59,7 +121,7 @@ enum BestShot {
                 }
             }
         }
-        for scale in [0.6, 0.42] as [CGFloat] {
+        for scale in [0.6, 0.42, 0.3] as [CGFloat] {
             for y in [0.5, 0.25, 0.75] as [CGFloat] {
                 for x in [0.5, 0.25, 0.75] as [CGFloat] {
                     add(width: widest * scale, center: CGPoint(x: area.minX + area.width * x, y: area.minY + area.height * y))
@@ -72,15 +134,17 @@ enum BestShot {
     /// A photo is about one thing: rewards the best whole, well-sized subject, with a little extra for company.
     /// Punishes cutting subjects off, framing that barely changes anything, and crops too small to look sharp.
     static func composition(_ crop: CGRect, subjects: [Subject], area: CGRect) -> Double {
-        var whole: [Double] = [], cuts: [Double] = []
+        var whole: [Double] = [], cuts: [Double] = [], cutFaces = 0.0, faces = 0.0
         for s in subjects {
             let overlap = crop.intersection(s.rect)
             let inside = overlap.isNull ? 0 : Double(overlap.width * overlap.height / (s.rect.width * s.rect.height))
             if inside > 0.99 {
                 let fill = Double(max(s.rect.width / crop.width, s.rect.height / crop.height))
                 whole.append(s.weight * (1 - min(abs(fill - 0.6) / 0.6, 1)))
+                if s.weight >= faceWeight { faces += 1 }
             } else {
-                cuts.append(s.weight * min(1, inside * 2, (1 - inside) * 4))
+                let cost = s.weight * min(1, inside * 2, (1 - inside) * 4)
+                if s.weight >= faceWeight { cutFaces += cost } else { cuts.append(cost) }
             }
         }
         let main = whole.max() ?? 0
@@ -88,8 +152,12 @@ enum BestShot {
         // With a whole subject in the shot, a clipped neighbour is only background.
         let cutCost = cuts.reduce(0, +) * (main > 0.08 ? 0.45 : 1.5)
         let share = Double(crop.width / min(area.width, area.height * crop.width / crop.height))
-        return 1.5 * main + 0.15 * company - cutCost - 0.9 * max(0, share - 0.55)
-            - 0.12 * max(0, log2(Double(area.width / crop.width) / 8))
+        var score = 1.5 * main + 0.15 * company
+        score += 0.12 * min(max(faces - 1, 0), 3)
+        score -= cutCost + 1.5 * cutFaces
+        score -= 0.9 * max(0, share - 0.55)
+        score -= 0.12 * max(0, log2(Double(area.width / crop.width) / 8))
+        return score
     }
 
     /// -1...1 from Vision's aesthetics model, or 0 where the model can't run.
@@ -117,8 +185,13 @@ enum BestShot {
             let largest: [CGRect] = usable.sorted { area($0) > area($1) }
             return largest.prefix(count).map { Subject(rect: $0, weight: weight) }
         }
-        let heads = top(faces.results?.map(\.boundingBox), 2, 0.4).map {
-            Subject(rect: $0.rect.insetBy(dx: -$0.rect.width * 0.4, dy: -$0.rect.height * 0.4), weight: $0.weight)
+        /// Everyone about as close as the nearest person, not passers-by far behind.
+        func prominent(_ rects: [CGRect]) -> [CGRect] {
+            let sorted = rects.map { Geometry.flipped($0) }.sorted { $0.height > $1.height }
+            return Array(sorted.filter { $0.height > sorted[0].height * 0.45 }.prefix(6))
+        }
+        let heads = prominent(faces.results?.map(\.boundingBox) ?? []).map {
+            Subject(rect: $0.insetBy(dx: -$0.width * 0.4, dy: -$0.height * 0.4), weight: faceWeight)
         }
         var all = top(animals.results?.map(\.boundingBox), 2, 0.4)
         all += heads
@@ -135,10 +208,7 @@ enum BestShot {
         var kept: [Subject] = []
         for s in all.sorted(by: { $0.weight > $1.weight }) {
             let isRepeat = kept.contains { k in
-                let i = k.rect.intersection(s.rect)
-                guard !i.isNull else { return false }
-                let shared = i.width * i.height
-                return shared / (k.rect.width * k.rect.height + s.rect.width * s.rect.height - shared) > 0.45
+                similarity(k.rect, s.rect) > 0.45
             }
             if !isRepeat { kept.append(s) }
         }
@@ -207,6 +277,18 @@ enum BestShot {
         let e = image.extent
         let c = CGRect(x: e.minX + r.minX, y: e.maxY - r.maxY, width: r.width, height: r.height)
         return image.cropped(to: c).transformed(by: CGAffineTransform(translationX: -c.minX, y: -c.minY))
+    }
+}
+
+/// How far the picture has slid between two frames, so a slow search still lands on the right spot.
+enum Motion {
+    /// Normalized, top-left: add it to a position in `old` to get the position in `new`. Both must be the same size.
+    static func shift(from old: CIImage, to new: CIImage) -> CGSize {
+        guard let a = Renderer.cgImage(old), let b = Renderer.cgImage(new) else { return .zero }
+        let request = VNTranslationalImageRegistrationRequest(targetedCGImage: b)
+        try? VNImageRequestHandler(cgImage: a).perform([request])
+        guard let t = request.results?.first?.alignmentTransform else { return .zero }
+        return CGSize(width: -t.tx / CGFloat(a.width), height: t.ty / CGFloat(a.height))
     }
 }
 

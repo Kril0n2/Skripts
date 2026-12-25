@@ -116,9 +116,19 @@ final class ShotlineTests: XCTestCase {
         XCTAssertGreaterThan(good, BestShot.composition(CGRect(x: 50, y: 100, width: 800, height: 1066), subjects: deer, area: area))
     }
 
+    func testClippingAFaceCostsMoreThanAGroupGains() {
+        let area = CGRect(x: 0, y: 0, width: 900, height: 1200)
+        let two = [200, 420].map { BestShot.Subject(rect: CGRect(x: $0, y: 400, width: 100, height: 120), weight: BestShot.faceWeight) }
+        let both = BestShot.composition(CGRect(x: 100, y: 200, width: 520, height: 693), subjects: two, area: area)
+        XCTAssertGreaterThan(both, BestShot.composition(CGRect(x: -50, y: 200, width: 520, height: 693), subjects: two, area: area))
+    }
+
     func testFindReturnsAUsableShot() throws {
         let start = Date()
-        let r = try XCTUnwrap(BestShot.find(in: Demo.image, visible: CGRect(x: 0, y: 0, width: 1, height: 1), aspect: 0.75, zoomRoom: 20))
+        let all = BestShot.find(in: Demo.image, visible: CGRect(x: 0, y: 0, width: 1, height: 1), aspect: 0.75, zoomRoom: 20)
+        let r = try XCTUnwrap(all.first)
+        XCTAssertLessThanOrEqual(all.count, 3)
+        XCTAssertEqual(all.map(\.score), all.map(\.score).sorted(by: >))
         print("BESTSHOT crop \(r.crop) anchor \(r.anchor) took \(Date().timeIntervalSince(start)) appeal \(BestShot.appeal(of: Demo.image))")
         XCTAssertTrue(CGRect(x: -0.001, y: -0.001, width: 1.002, height: 1.002).contains(r.crop))
         XCTAssertLessThan(r.crop.width, 0.9)
