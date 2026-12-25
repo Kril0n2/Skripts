@@ -24,7 +24,7 @@ enum Look: String, CaseIterable, Identifiable {
 }
 
 enum Border: String, CaseIterable, Identifiable {
-    case none = "None", white = "White", black = "Black", polaroid = "Instant", square = "Square"
+    case none = "None", white = "White", black = "Black", polaroid = "Instant", square = "Square", specs = "Specs", date = "Date"
     var id: String { rawValue }
 }
 
@@ -129,7 +129,7 @@ enum Renderer {
             blend.inputImage = noise.outputImage!.cropped(to: extent); blend.backgroundImage = image
             image = mix(blend.outputImage!.cropped(to: extent), over: image, amount: e.grain * 0.5)
         }
-        return framed(image.cropped(to: extent), e.border)
+        return framed(image.cropped(to: extent), e.border, tags: source.properties)
     }
 
     static func cgImage(_ image: CIImage) -> CGImage? {
@@ -152,7 +152,7 @@ enum Renderer {
         let small = image.transformed(by: CGAffineTransform(scaleX: scale, y: scale))
         let whole = CGRect(x: 0, y: 0, width: floor(small.extent.width), height: floor(small.extent.height))
         guard let cg = context.createCGImage(small, from: whole, format: .RGBA8, colorSpace: colorSpace) else { return small }
-        return CIImage(cgImage: cg)
+        return CIImage(cgImage: cg).settingProperties(image.properties)
     }
 
     static func load(_ data: Data) -> CIImage? {
@@ -211,11 +211,19 @@ enum Renderer {
         return f.outputImage!
     }
 
-    private static func framed(_ image: CIImage, _ border: Border) -> CIImage {
+    private static func framed(_ image: CIImage, _ border: Border, tags: [String: Any]) -> CIImage {
         let e = image.extent, unit = min(e.width, e.height)
         let canvas: CGRect
         switch border {
         case .none: return image
+        case .date:
+            guard let day = PhotoTags.day(tags) else { return image }
+            let stamp = text(day, size: unit * 0.045, color: CIColor(red: 1, green: 0.5, blue: 0.1))
+            return stamp.transformed(by: CGAffineTransform(translationX: e.maxX - stamp.extent.maxX - unit * 0.05, y: e.minY + unit * 0.05 - stamp.extent.minY))
+                .composited(over: image)
+        case .specs:
+            let m = unit * 0.035, foot = unit * 0.15
+            canvas = CGRect(x: e.minX - m, y: e.minY - foot, width: e.width + 2 * m, height: e.height + m + foot)
         case .white, .black: canvas = e.insetBy(dx: -unit * 0.02, dy: -unit * 0.02)
         case .polaroid:
             let m = unit * 0.05
@@ -225,6 +233,59 @@ enum Renderer {
             canvas = CGRect(x: e.midX - side / 2, y: e.midY - side / 2, width: side, height: side)
         }
         let paper = CIImage(color: border == .black ? .black : .white).cropped(to: canvas.integral)
-        return image.composited(over: paper)
+        var out = image.composited(over: paper)
+        if border == .specs {
+            func put(_ words: String, size: CGFloat, gray: CGFloat, y: CGFloat) {
+                let line = text(words, size: size, color: CIColor(red: gray, green: gray, blue: gray))
+                out = line.transformed(by: CGAffineTransform(translationX: e.midX - line.extent.midX, y: y - line.extent.midY)).composited(over: out)
+            }
+            let settings = PhotoTags.settings(tags)
+            put("Shot on \(PhotoTags.camera(tags))", size: unit * 0.034, gray: 0.1, y: e.minY - unit * (settings.isEmpty ? 0.075 : 0.058))
+            if !settings.isEmpty { put(settings, size: unit * 0.025, gray: 0.45, y: e.minY - unit * 0.104) }
+        }
+        return out
+    }
+
+    private static func text(_ words: String, size: CGFloat, color: CIColor) -> CIImage {
+        let f = CIFilter.textImageGenerator()
+        f.text = words; f.fontName = "HelveticaNeue-Medium"; f.fontSize = Float(size); f.scaleFactor = 1
+        guard let letters = f.outputImage else { return CIImage.empty() }
+        // Only the letters' shape is used, so any colour works.
+        let blend = CIFilter.blendWithAlphaMask()
+        blend.inputImage = CIImage(color: color).cropped(to: letters.extent)
+        blend.backgroundImage = CIImage(color: .clear).cropped(to: letters.extent)
+        blend.maskImage = letters
+        return blend.outputImage ?? letters
+    }
+}
+
+/// Reads the camera's own notes for the Specs and Date frames.
+enum PhotoTags {
+    private static func exif(_ tags: [String: Any]) -> [String: Any] { tags[kCGImagePropertyExifDictionary as String] as? [String: Any] ?? [:] }
+
+    static func camera(_ tags: [String: Any]) -> String {
+        let tiff = tags[kCGImagePropertyTIFFDictionary as String] as? [String: Any]
+        return tiff?[kCGImagePropertyTIFFModel as String] as? String ?? "iPhone"
+    }
+
+    /// "24mm  f/1.8  1/120s  ISO 100", leaving out whatever is missing.
+    static func settings(_ tags: [String: Any]) -> String {
+        let e = exif(tags)
+        var parts: [String] = []
+        if let mm = e[kCGImagePropertyExifFocalLenIn35mmFilm as String] as? NSNumber { parts.append("\(mm.intValue)mm") }
+        if let f = e[kCGImagePropertyExifFNumber as String] as? NSNumber { parts.append(String(format: "f/%.1f", f.doubleValue)) }
+        if let t = (e[kCGImagePropertyExifExposureTime as String] as? NSNumber)?.doubleValue, t > 0 {
+            parts.append(t < 0.5 ? "1/\(Int((1 / t).rounded()))s" : String(format: "%.1fs", t))
+        }
+        if let iso = (e[kCGImagePropertyExifISOSpeedRatings as String] as? [NSNumber])?.first { parts.append("ISO \(iso.intValue)") }
+        return parts.joined(separator: "  ")
+    }
+
+    /// "12 25 '26" from "2026:12:25 13:46:00".
+    static func day(_ tags: [String: Any]) -> String? {
+        let taken = exif(tags)[kCGImagePropertyExifDateTimeOriginal as String] as? String
+        let parts = (taken ?? "").prefix(10).split(separator: ":")
+        guard parts.count == 3, let month = Int(parts[1]), let day = Int(parts[2]) else { return nil }
+        return "\(month) \(day) '\(parts[0].suffix(2))"
     }
 }

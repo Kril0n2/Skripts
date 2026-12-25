@@ -436,7 +436,17 @@ private struct FramingOverlay: View {
                 Image(systemName: "plus").font(.title3).foregroundStyle(phase == .framed ? .green : .accent).position(middle)
             }
             if phase == .framed, let shot {
-                caption(shot, color: .green).position(x: middle.x, y: geo.size.height * 0.64)
+                // At the top, out of the picture's way.
+                HStack(spacing: 10) {
+                    Text(shot.sees).foregroundStyle(.white)
+                    Rectangle().fill(.white.opacity(0.3)).frame(width: 1, height: 14)
+                    Text("Ready").foregroundStyle(.green)
+                }
+                .font(.footnote.bold()).lineLimit(1)
+                .padding(.horizontal, 14).padding(.vertical, 8)
+                .background(.black.opacity(0.6), in: .capsule)
+                .fixedSize()
+                .position(x: middle.x, y: 34)
             }
             if let box {
                 RoundedRectangle(cornerRadius: min(12, box.width / 4))

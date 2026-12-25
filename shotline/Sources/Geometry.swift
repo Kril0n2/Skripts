@@ -64,8 +64,10 @@ enum Geometry {
     static func direction(center: CGPoint, box: CGSize, view: CGSize) -> String {
         if isAligned(center: center, box: box, view: view) { return "Centered. Hold it there…" }
         let dx = center.x - view.width / 2, dy = center.y - view.height / 2
-        if abs(dx) > abs(dy) { return dx > 0 ? "Move your phone right" : "Move your phone left" }
-        return dy > 0 ? "Move your phone down" : "Move your phone up"
+        let side = dx > 0 ? "right" : "left", way = dy > 0 ? "down" : "up"
+        if abs(dy) < abs(dx) / 2 { return "Move your phone \(side)" }
+        if abs(dx) < abs(dy) / 2 { return "Move your phone \(way)" }
+        return "Move your phone \(side) & \(way)"
     }
 
     static func nearestPreset(to zoom: CGFloat, in presets: [CGFloat]) -> CGFloat? {

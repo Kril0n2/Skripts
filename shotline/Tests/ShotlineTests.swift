@@ -1,4 +1,5 @@
 import CoreImage
+import ImageIO
 import XCTest
 @testable import Shotline
 
@@ -171,6 +172,7 @@ final class ShotlineTests: XCTestCase {
         XCTAssertEqual(way(60, 280), "Move your phone left")
         XCTAssertEqual(way(210, 60), "Move your phone up")
         XCTAssertEqual(way(210, 480), "Move your phone down")
+        XCTAssertEqual(way(330, 400), "Move your phone right & down")
         XCTAssertEqual(way(202, 268), "Centered. Hold it there…")
     }
 
@@ -193,5 +195,37 @@ final class ShotlineTests: XCTestCase {
         let white = Pixels(CIImage(color: .white).cropped(to: sky.extent)).light(in: CGRect(x: 0, y: 0, width: 1, height: 1))
         XCTAssertEqual(white.blown, 1, accuracy: 0.01)
         XCTAssertLessThan(white.score, 0)
+    }
+
+    func testASplashOfRareColorIsFound() throws {
+        let sea = CIImage(color: CIColor(red: 0.1, green: 0.25, blue: 0.4)).cropped(to: CGRect(x: 0, y: 0, width: 200, height: 200))
+        let buoy = CIImage(color: CIColor(red: 1, green: 0.4, blue: 0.05)).cropped(to: CGRect(x: 140, y: 40, width: 24, height: 20))
+        let pop = try XCTUnwrap(Pixels(buoy.composited(over: sea)).pops().first)
+        XCTAssertEqual(pop.color, "orange")
+        XCTAssertEqual(pop.rect.midX, 0.76, accuracy: 0.02)
+        XCTAssertEqual(pop.rect.midY, 0.75, accuracy: 0.02)
+        XCTAssertTrue(Pixels(buoy).pops().isEmpty)   // orange everywhere doesn't stand out
+    }
+
+    func testSpecsAndDateFrames() {
+        let tags: [String: Any] = [
+            kCGImagePropertyTIFFDictionary as String: [kCGImagePropertyTIFFModel as String: "iPhone 18 Pro"],
+            kCGImagePropertyExifDictionary as String: [
+                kCGImagePropertyExifFNumber as String: 1.78, kCGImagePropertyExifExposureTime as String: 1 / 120.0,
+                kCGImagePropertyExifFocalLenIn35mmFilm as String: 24, kCGImagePropertyExifISOSpeedRatings as String: [100],
+                kCGImagePropertyExifDateTimeOriginal as String: "2026:12:25 13:46:00"] as [String: Any],
+        ]
+        XCTAssertEqual(PhotoTags.camera(tags), "iPhone 18 Pro")
+        XCTAssertEqual(PhotoTags.settings(tags), "24mm  f/1.8  1/120s  ISO 100")
+        XCTAssertEqual(PhotoTags.day(tags), "12 25 '26")
+        let photo = gray.settingProperties(tags)
+        let specs = Renderer.render(photo, Edits(border: .specs))
+        XCTAssertGreaterThan(specs.extent.height, 450)
+        // The words darken the paper under the photo.
+        let foot = specs.cropped(to: CGRect(x: 60, y: -40, width: 180, height: 36))
+        XCTAssertTrue((150..<253).contains(average(foot)[0]), "\(average(foot))")
+        let dated = Renderer.render(photo, Edits(border: .date))
+        XCTAssertEqual(dated.extent, gray.extent)
+        XCTAssertNotEqual(average(dated.cropped(to: CGRect(x: 200, y: 0, width: 100, height: 50))), average(gray))
     }
 }

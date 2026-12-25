@@ -15,6 +15,7 @@ for path in CommandLine.arguments.dropFirst() {
         print("BESTSHOT \(name) \(c.minX) \(c.minY) \(c.width) \(c.height) anchor \(a.minX) \(a.minY) \(a.width) \(a.height) #\(i + 1) score \(r.score)")
     }
     let px = Pixels(image)
+    print("BESTSHOT  \(name) pops \(px.pops())")
     for r in shots { print("BESTSHOT  \(name) light \(px.light(in: r.crop))") }
     for (i, r) in shots.enumerated() { print("BESTSHOT  \(name) caption \(i + 1): \(r.sees) | \(r.why) | \(r.tip)") }
     let classify = VNClassifyImageRequest()

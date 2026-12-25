@@ -3,7 +3,7 @@ import Vision
 
 /// Finds the best photo hiding inside a wider frame, using Apple's on-device photo-quality model.
 enum BestShot {
-    struct Subject { var rect: CGRect; var weight: Double; var name = "" }
+    struct Subject { var rect: CGRect; var weight: Double; var name = "", color = "" }
     /// Faces are never background: cutting one always costs, and more of them is a better group shot.
     static let faceWeight = 0.45
 
@@ -34,7 +34,9 @@ enum BestShot {
         progress("Looking around…")
         let scene = look(at: image)
         let pixels = Pixels(image)
-        let found = scene.subjects.map { Subject(rect: scaled($0.rect, by: size), weight: $0.weight, name: $0.name) }
+        let pops = pixels.pops().map { Subject(rect: $0.rect, weight: 0.3, color: $0.color) }
+        let found = distinct(scene.subjects + pops)
+            .map { Subject(rect: scaled($0.rect, by: size), weight: $0.weight, name: $0.name, color: $0.color) }
             .filter { area.intersection($0.rect).width > 0 }
         // The most beautiful picture wins, whether or not there's anyone in it.
         let framing = 0.6, beauty = 1.2
@@ -102,15 +104,16 @@ enum BestShot {
             let clipped = !closeUp && found.contains { isClipped($0.rect, by: shot.crop) }
             // An alternative that only shows part of something is not worth offering.
             if rank > 0, whole.isEmpty, clipped { return nil }
-            let inside = whole.max { $0.weight < $1.weight }?.rect
+            let main = whole.max { $0.weight < $1.weight }
+            let inside = main?.rect, color = main?.color ?? ""
             let faces = whole.filter { $0.weight >= faceWeight }.count
             let anchor = inside ?? shot.crop.insetBy(dx: shot.crop.width * 0.2, dy: shot.crop.height * 0.2)
             let picture = cut(shot.crop, from: image)
             return Result(crop: scaled(shot.crop, by: unit), anchor: scaled(anchor, by: unit), score: shot.score,
-                          sees: title(whole) ?? label(of: picture),
+                          sees: title(whole) ?? coloredLabel(main, in: image) ?? label(of: picture),
                           why: reasons(crop: shot.crop, subject: inside, faces: faces, clipped: clipped, closeUp: closeUp,
-                                       light: pixels.light(in: scaled(shot.crop, by: unit))),
-                          tip: tip(for: Renderer.average(picture)))
+                                       light: pixels.light(in: scaled(shot.crop, by: unit)), color: color),
+                          tip: color.isEmpty ? tip(for: Renderer.average(picture)) : "Let the \(color) stand out. Take the shot.")
         }
     }
 
@@ -123,9 +126,10 @@ enum BestShot {
 
     /// The two most telling things measured about the framing, in plain words.
     static func reasons(crop: CGRect, subject: CGRect?, faces: Int, clipped: Bool, closeUp: Bool = false,
-                        light: Pixels.Light? = nil) -> String {
+                        light: Pixels.Light? = nil, color: String = "") -> String {
         var out: [String] = []
         if faces > 1 { out.append("everyone's in frame") }
+        if !color.isEmpty { out.append("the \(color) pops") }
         if let light {
             if light.color > 0.6 { out.append("rich color") }
             if light.contrast > 0.75, light.blown < 0.06 { out.append("striking light") }
@@ -169,6 +173,26 @@ enum BestShot {
             if n > 0 { parts.append(n == 1 ? pet : "\(n) \(pet)s") }
         }
         return parts.isEmpty ? nil : capitalized(parts.joined(separator: " & "))
+    }
+
+    /// "Yellow car", when the main subject has a colour that stands out and is clearly something.
+    private static func coloredLabel(_ subject: Subject?, in image: CIImage) -> String? {
+        guard let subject, !subject.color.isEmpty else { return nil }
+        let near = subject.rect.insetBy(dx: -subject.rect.width * 0.25, dy: -subject.rect.height * 0.25)
+        let whole = CGRect(origin: .zero, size: image.extent.size)
+        guard let thing = thing(in: cut(near.intersection(whole), from: image)) else { return nil }
+        return capitalized("\(subject.color) \(thing)")
+    }
+
+    /// The most specific clear label that isn't a backdrop, or nil.
+    private static func thing(in picture: CIImage) -> String? {
+        let request = VNClassifyImageRequest()
+        try? VNImageRequestHandler(ciImage: Renderer.thumbnail(picture, longSide: 512)).perform([request])
+        let clear = (request.results ?? []).filter {
+            $0.confidence > 0.5 && !vague.contains($0.identifier) && !backdrop.contains($0.identifier)
+        }
+        guard let top = clear.map(\.confidence).max() else { return nil }
+        return clear.last { $0.confidence > top - 0.005 }?.identifier.replacingOccurrences(of: "_", with: " ")
     }
 
     /// What Apple's classifier calls the picture, skipping words too vague to be useful.
@@ -381,6 +405,7 @@ enum BestShot {
         for s in all.sorted(by: { $0.weight > $1.weight }) {
             guard let i = kept.firstIndex(where: { similarity($0.rect, s.rect) > 0.45 }) else { kept.append(s); continue }
             if kept[i].name.isEmpty { kept[i].name = s.name }
+            if kept[i].color.isEmpty { kept[i].color = s.color }
         }
         return kept
     }

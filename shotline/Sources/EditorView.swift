@@ -146,11 +146,13 @@ struct EditorView: View {
     private func swatch(_ border: Border) -> some View {
         ZStack {
             Color(white: 0.22)
-            Rectangle().fill(border == .black ? .black : border == .none ? .clear : .white)
+            Rectangle().fill(border == .black ? .black : border == .none || border == .date ? .clear : .white)
                 .frame(width: border == .square ? 48 : 42, height: border == .square ? 48 : 54)
             Rectangle().fill(.gray)
-                .frame(width: border == .square ? 30 : 34, height: border == .polaroid ? 36 : border == .square ? 40 : 46)
-                .offset(y: border == .polaroid ? -5 : 0)
+                .frame(width: border == .square ? 30 : 34, height: border == .polaroid || border == .specs ? 36 : border == .square ? 40 : 46)
+                .offset(y: border == .polaroid || border == .specs ? -5 : 0)
+            if border == .date { Text("12 25").font(.system(size: 8, weight: .bold)).foregroundStyle(.orange).offset(x: 5, y: 16) }
+            if border == .specs { Text("f/1.8").font(.system(size: 7, weight: .bold)).foregroundStyle(.black).offset(y: 21) }
         }
     }
 
