@@ -3,7 +3,7 @@ import Vision
 
 /// Finds the best photo hiding inside a wider frame, using Apple's on-device photo-quality model.
 enum BestShot {
-    struct Subject { var rect: CGRect; var weight: Double }
+    struct Subject { var rect: CGRect; var weight: Double; var name = "" }
     /// Faces are never background: cutting one always costs, and more of them is a better group shot.
     static let faceWeight = 0.45
 
@@ -30,7 +30,7 @@ enum BestShot {
         let size = image.extent.size
         let area = scaled(visible.intersection(CGRect(x: 0, y: 0, width: 1, height: 1)), by: size)
         let scene = look(at: image)
-        let found = scene.subjects.map { Subject(rect: scaled($0.rect, by: size), weight: $0.weight) }
+        let found = scene.subjects.map { Subject(rect: scaled($0.rect, by: size), weight: $0.weight, name: $0.name) }
             .filter { area.intersection($0.rect).width > 0 }
         let unit = CGSize(width: 1 / size.width, height: 1 / size.height)
         let minWidth = area.width / max(zoomRoom, 1.2)
@@ -76,14 +76,17 @@ enum BestShot {
         let sorted = finalists.sorted { $0.score > $1.score }
         let worthShowing = different(sorted, overlap: 0.35, limit: 3).enumerated()
             .filter { $0.offset == 0 || $0.element.score > max(sorted[0].score - 0.3, 0.5) }.map(\.element)
-        return worthShowing.map { shot in
+        return worthShowing.enumerated().compactMap { rank, shot in
             let whole = found.filter { shot.crop.contains($0.rect) }
+            let clipped = found.contains { isClipped($0.rect, by: shot.crop) }
+            // An alternative that only shows part of something is not worth offering.
+            if rank > 0, whole.isEmpty, clipped { return nil }
             let inside = whole.max { $0.weight < $1.weight }?.rect
             let faces = whole.filter { $0.weight >= faceWeight }.count
             let anchor = inside ?? shot.crop.insetBy(dx: shot.crop.width * 0.2, dy: shot.crop.height * 0.2)
             return Result(crop: scaled(shot.crop, by: unit), anchor: scaled(anchor, by: unit), score: shot.score,
-                          sees: name(of: cut(shot.crop, from: image), faces: faces),
-                          why: reasons(crop: shot.crop, subject: inside, faces: faces, clipped: found.contains { isClipped($0.rect, by: shot.crop) }))
+                          sees: title(whole) ?? label(of: cut(shot.crop, from: image)),
+                          why: reasons(crop: shot.crop, subject: inside, faces: faces, clipped: clipped))
         }
     }
 
@@ -108,19 +111,39 @@ enum BestShot {
         if !clipped { out.append(subject == nil ? "clean, simple scene" : "nothing cut off") }
         if out.isEmpty { out.append("top photo score") }
         let text = out.prefix(2).joined(separator: " · ")
-        return text.prefix(1).uppercased() + text.dropFirst()
+        return capitalized(text)
+    }
+
+    /// Names the people and pets that were actually detected: "Person & dog". Nil when there are none.
+    static func title(_ whole: [Subject]) -> String? {
+        // A face and its body are the same person, so count whichever there are more of.
+        let people = whole.filter { $0.name == "person" }
+        let faces = people.filter { $0.weight >= faceWeight }.count
+        let count = max(faces, people.count - faces)
+        var parts: [String] = []
+        if count > 0 { parts.append(count == 1 ? "person" : "\(count) people") }
+        for pet in ["dog", "cat"] {
+            let n = whole.filter { $0.name == pet }.count
+            if n > 0 { parts.append(n == 1 ? pet : "\(n) \(pet)s") }
+        }
+        return parts.isEmpty ? nil : capitalized(parts.joined(separator: " & "))
     }
 
     /// What Apple's classifier calls the picture, skipping words too vague to be useful.
-    static func name(of image: CIImage, faces: Int) -> String {
-        if faces > 0 { return faces == 1 ? "Person" : "\(faces) people" }
+    static func label(of image: CIImage) -> String {
         let request = VNClassifyImageRequest()
         try? VNImageRequestHandler(ciImage: Renderer.thumbnail(image, longSide: 512)).perform([request])
-        let labels = (request.results ?? []).filter { $0.confidence > 0.35 && !vague.contains($0.identifier) }
-        guard let top = labels.max(by: { $0.confidence < $1.confidence }) else { return "Best view" }
-        let words = top.identifier.replacingOccurrences(of: "_", with: " ")
-        return words.prefix(1).uppercased() + words.dropFirst()
+        let results = request.results ?? []
+        // People matter more than what they carry or stand on.
+        if results.contains(where: { $0.identifier == "people" && $0.confidence > 0.5 }) { return "People" }
+        let labels = results.filter { $0.confidence > 0.35 && !vague.contains($0.identifier) }
+        guard let top = labels.map(\.confidence).max() else { return "Best view" }
+        // Ties run from general to specific (bird, eagle), so take the last.
+        guard let best = labels.last(where: { $0.confidence > top - 0.005 }) else { return "Best view" }
+        return capitalized(best.identifier.replacingOccurrences(of: "_", with: " "))
     }
+
+    private static func capitalized(_ text: String) -> String { text.prefix(1).uppercased() + text.dropFirst() }
 
     private static let vague: Set<String> = [
         "animal", "mammal", "canine", "feline", "ungulates", "outdoor", "structure", "material", "people", "adult", "clothing",
@@ -235,11 +258,11 @@ enum BestShot {
         let cutouts = VNGenerateForegroundInstanceMaskRequest()
         for r in [animals, faces, people, salient, eye, cutouts] as [VNRequest] { try? handler.perform([r]) }
 
-        func top(_ rects: [CGRect]?, _ count: Int, _ weight: Double) -> [Subject] {
+        func top(_ rects: [CGRect]?, _ count: Int, _ weight: Double, _ name: String = "") -> [Subject] {
             let area = { (r: CGRect) -> CGFloat in r.width * r.height }
             let usable: [CGRect] = (rects ?? []).map { Geometry.flipped($0) }.filter { area($0) < 0.5 && $0.width > 0.01 }
             let largest: [CGRect] = usable.sorted { area($0) > area($1) }
-            return largest.prefix(count).map { Subject(rect: $0, weight: weight) }
+            return largest.prefix(count).map { Subject(rect: $0, weight: weight, name: name) }
         }
         /// Everyone about as close as the nearest person, not passers-by far behind.
         func prominent(_ rects: [CGRect]) -> [CGRect] {
@@ -247,26 +270,28 @@ enum BestShot {
             return Array(sorted.filter { $0.height > sorted[0].height * 0.45 }.prefix(6))
         }
         let heads = prominent(faces.results?.map(\.boundingBox) ?? []).map {
-            Subject(rect: $0.insetBy(dx: -$0.width * 0.4, dy: -$0.height * 0.4), weight: faceWeight)
+            Subject(rect: $0.insetBy(dx: -$0.width * 0.4, dy: -$0.height * 0.4), weight: faceWeight, name: "person")
         }
-        var all = top(animals.results?.map(\.boundingBox), 2, 0.4)
+        var all: [Subject] = []
+        for (pet, id) in [("dog", VNAnimalIdentifier.dog), ("cat", VNAnimalIdentifier.cat)] {
+            let seen = (animals.results ?? []).filter { $0.labels.first?.identifier == id.rawValue }
+            all += top(seen.map(\.boundingBox), 2, 0.4, pet)
+        }
         all += heads
         all += top(cutouts.results?.first.map { boxes(in: $0.instanceMask) }, 3, 0.35)
-        all += top(people.results?.map(\.boundingBox), 2, 0.3)
+        all += top(people.results?.map(\.boundingBox), 2, 0.3, "person")
         all += top(salient.results?.first?.salientObjects?.map(\.boundingBox), 2, 0.2)
         // The attention map already counts in the ranking, so its box is only a fallback.
         if all.isEmpty { all += top(eye.results?.first?.salientObjects?.map(\.boundingBox), 1, 0.15) }
         return (distinct(all), Attention(eye.results?.first?.pixelBuffer))
     }
 
-    /// Several detectors often report the same thing: keep it once, at its highest weight.
+    /// Several detectors often report the same thing: keep it once, at its highest weight, with whichever name is known.
     static func distinct(_ all: [Subject]) -> [Subject] {
         var kept: [Subject] = []
         for s in all.sorted(by: { $0.weight > $1.weight }) {
-            let isRepeat = kept.contains { k in
-                similarity(k.rect, s.rect) > 0.45
-            }
-            if !isRepeat { kept.append(s) }
+            guard let i = kept.firstIndex(where: { similarity($0.rect, s.rect) > 0.45 }) else { kept.append(s); continue }
+            if kept[i].name.isEmpty { kept[i].name = s.name }
         }
         return kept
     }

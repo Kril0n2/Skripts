@@ -28,7 +28,7 @@ for path in CommandLine.arguments.dropFirst() {
     let slide = Motion.shift(from: window(20, 20), to: window(60, 44))
     print(String(format: "BESTSHOT  %@ slide %.1f %.1f, expected -40 -24", name, slide.width * w, slide.height * h))
     for s in BestShot.look(at: image).subjects {
-        print(String(format: "BESTSHOT  %@ subject %.2f at %.2f %.2f size %.2f %.2f", name, s.weight, s.rect.minX, s.rect.minY, s.rect.width, s.rect.height))
+        print(String(format: "BESTSHOT  %@ subject %.2f at %.2f %.2f size %.2f %.2f", name + " " + s.name, s.weight, s.rect.minX, s.rect.minY, s.rect.width, s.rect.height))
     }
     print("BESTSHOT  \(name) chosen \(Enhancer.best(for: image, style: .original).look.rawValue)")
 }

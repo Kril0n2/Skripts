@@ -147,4 +147,18 @@ final class ShotlineTests: XCTestCase {
         let data = try XCTUnwrap(Renderer.encode(gray, Edits(look: .cine)))
         XCTAssertEqual(Renderer.load(data)?.extent.size, gray.extent.size)
     }
+
+    func testTitleNamesWhatWasDetected() {
+        func seen(_ name: String, _ weight: Double, x: CGFloat = 0) -> BestShot.Subject {
+            BestShot.Subject(rect: CGRect(x: x, y: 0, width: 0.2, height: 0.2), weight: weight, name: name)
+        }
+        let face = seen("person", BestShot.faceWeight), body = seen("person", 0.3), dog = seen("dog", 0.4)
+        XCTAssertEqual(BestShot.title([face, body, dog]), "Person & dog")
+        XCTAssertEqual(BestShot.title([face, face, body]), "2 people")
+        XCTAssertNil(BestShot.title([seen("", 0.35)]))
+        // A cut-out and a body box around the same person become one named subject.
+        let merged = BestShot.distinct([seen("", 0.35), body])
+        XCTAssertEqual(merged.count, 1)
+        XCTAssertEqual(merged.first?.name, "person")
+    }
 }
