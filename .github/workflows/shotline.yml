@@ -42,7 +42,11 @@ jobs:
           set -o pipefail
           SIM=$(xcrun simctl list devices available -j | python3 -c "import json,sys; d=json.load(sys.stdin)['devices']; print([x['udid'] for k,v in d.items() if 'iOS' in k for x in v if x['name'].startswith('iPhone') and 'Pro' in x['name'] and 'Max' not in x['name']][-1])")
           echo "SIM=$SIM" >> "$GITHUB_ENV"
-          xcodebuild -project Shotline.xcodeproj -scheme Shotline -destination "id=$SIM" -derivedDataPath build-sim \
+          mkdir -p shots/out
+          for n in horses giraffe dog eagle person; do
+            curl -fsSL --retry 3 -o shots/$n.jpg https://raw.githubusercontent.com/pjreddie/darknet/master/data/$n.jpg
+          done
+          TEST_RUNNER_PHOTOS="$PWD/shots" xcodebuild -project Shotline.xcodeproj -scheme Shotline -destination "id=$SIM" -derivedDataPath build-sim \
             CODE_SIGNING_ALLOWED=NO test | grep -E 'error:|Test Case|Executed|TEST|BESTSHOT'
       - name: Screenshots
         if: success() || failure()

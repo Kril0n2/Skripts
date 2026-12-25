@@ -32,7 +32,7 @@ enum BestShot {
         var out: [CGRect] = []
         let widest = min(area.width, area.height * aspect)
         func add(width: CGFloat, center: CGPoint) {
-            let w = min(max(width, minWidth), widest * 0.85), h = w / aspect
+            let w = min(max(width, minWidth), widest * 0.62), h = w / aspect
             let r = CGRect(x: min(max(center.x - w / 2, area.minX), area.maxX - w),
                            y: min(max(center.y - h / 2, area.minY), area.maxY - h), width: w, height: h)
             let isNew = !out.contains { abs($0.midX - r.midX) + abs($0.midY - r.midY) + abs($0.width - r.width) < r.width * 0.08 }
@@ -46,7 +46,7 @@ enum BestShot {
                 }
             }
         }
-        for scale in [0.5, 0.7] as [CGFloat] {
+        for scale in [0.6, 0.42] as [CGFloat] {
             for y in [0.5, 0.25, 0.75] as [CGFloat] {
                 for x in [0.5, 0.25, 0.75] as [CGFloat] {
                     add(width: widest * scale, center: CGPoint(x: area.minX + area.width * x, y: area.minY + area.height * y))
@@ -80,7 +80,7 @@ enum BestShot {
         return Double(request.results?.first?.overallScore ?? 0)
     }
 
-    private static func subjects(in image: CIImage) -> [Subject] {
+    static func subjects(in image: CIImage) -> [Subject] {
         let animals = VNRecognizeAnimalsRequest()
         let faces = VNDetectFaceRectanglesRequest()
         let people = VNDetectHumanRectanglesRequest()
@@ -88,7 +88,8 @@ enum BestShot {
         let salient = VNGenerateObjectnessBasedSaliencyImageRequest()
         let eye = VNGenerateAttentionBasedSaliencyImageRequest()
         let handler = VNImageRequestHandler(ciImage: image)
-        for r in [animals, faces, people, salient, eye] as [VNRequest] { try? handler.perform([r]) }
+        let cutouts = VNGenerateForegroundInstanceMaskRequest()
+        for r in [animals, faces, people, salient, eye, cutouts] as [VNRequest] { try? handler.perform([r]) }
 
         func top(_ rects: [CGRect]?, _ count: Int, _ weight: Double) -> [Subject] {
             let area = { (r: CGRect) -> CGFloat in r.width * r.height }
@@ -101,10 +102,34 @@ enum BestShot {
         }
         var all = top(animals.results?.map(\.boundingBox), 2, 0.4)
         all += heads
+        all += top(cutouts.results?.first.map { boxes(in: $0.instanceMask) }, 3, 0.35)
         all += top(people.results?.map(\.boundingBox), 2, 0.3)
         all += top(salient.results?.first?.salientObjects?.map(\.boundingBox), 2, 0.2)
         all += top(eye.results?.first?.salientObjects?.map(\.boundingBox), 1, 0.15)
         return all
+    }
+
+    /// Bounding boxes of the numbered subjects in a cut-out mask, in Vision coordinates.
+    private static func boxes(in mask: CVPixelBuffer) -> [CGRect] {
+        guard CVPixelBufferGetPixelFormatType(mask) == kCVPixelFormatType_OneComponent8 else { return [] }
+        CVPixelBufferLockBaseAddress(mask, .readOnly)
+        defer { CVPixelBufferUnlockBaseAddress(mask, .readOnly) }
+        guard let base = CVPixelBufferGetBaseAddress(mask)?.assumingMemoryBound(to: UInt8.self) else { return [] }
+        let w = CVPixelBufferGetWidth(mask), h = CVPixelBufferGetHeight(mask), row = CVPixelBufferGetBytesPerRow(mask)
+        var found: [UInt8: (x0: Int, y0: Int, x1: Int, y1: Int)] = [:]
+        for y in 0..<h {
+            for x in 0..<w {
+                let id = base[y * row + x]
+                guard id != 0 else { continue }
+                let b = found[id] ?? (x, y, x, y)
+                found[id] = (min(b.x0, x), min(b.y0, y), max(b.x1, x), max(b.y1, y))
+            }
+        }
+        return found.values.map { b in
+            let r = CGRect(x: CGFloat(b.x0) / CGFloat(w), y: CGFloat(b.y0) / CGFloat(h),
+                           width: CGFloat(b.x1 - b.x0 + 1) / CGFloat(w), height: CGFloat(b.y1 - b.y0 + 1) / CGFloat(h))
+            return Geometry.flipped(r)
+        }
     }
 
     private static func scaled(_ r: CGRect, by s: CGSize) -> CGRect {

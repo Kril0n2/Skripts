@@ -124,6 +124,22 @@ final class ShotlineTests: XCTestCase {
         XCTAssertLessThan(r.crop.width, 0.9)
     }
 
+    /// The build server points PHOTOS at real pictures; results are printed for a person to judge.
+    func testRealPhotos() throws {
+        guard let folder = ProcessInfo.processInfo.environment["PHOTOS"] else { throw XCTSkip("no photos") }
+        for name in try FileManager.default.contentsOfDirectory(atPath: folder).sorted() where name.hasSuffix(".jpg") {
+            let image = try XCTUnwrap(Renderer.load(Data(contentsOf: URL(filePath: folder).appending(path: name))))
+            let r = try XCTUnwrap(BestShot.find(in: image, visible: CGRect(x: 0, y: 0, width: 1, height: 1), aspect: 0.75, zoomRoom: 20, budget: 20))
+            let edits = Enhancer.best(for: image, style: .original)
+            let c = r.crop, a = r.anchor
+            print("BESTSHOT \(name) \(c.minX) \(c.minY) \(c.width) \(c.height) anchor \(a.minX) \(a.minY) \(a.width) \(a.height) look \(edits.look.rawValue)")
+            for s in BestShot.subjects(in: image) { print("BESTSHOT   subject \(s.weight) \(s.rect)") }
+            let out = Renderer.render(Renderer.thumbnail(image, longSide: 900), edits)
+            let jpeg = try XCTUnwrap(Renderer.context.jpegRepresentation(of: out, colorSpace: Renderer.colorSpace))
+            try jpeg.write(to: URL(filePath: folder).appending(path: "out/" + name))
+        }
+    }
+
     func testSavedFileIsFullSize() throws {
         let data = try XCTUnwrap(Renderer.encode(gray, Edits(look: .cine)))
         XCTAssertEqual(Renderer.load(data)?.extent.size, gray.extent.size)
