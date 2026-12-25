@@ -14,6 +14,8 @@ for path in CommandLine.arguments.dropFirst() {
         let c = r.crop, a = r.anchor
         print("BESTSHOT \(name) \(c.minX) \(c.minY) \(c.width) \(c.height) anchor \(a.minX) \(a.minY) \(a.width) \(a.height) #\(i + 1) score \(r.score)")
     }
+    let px = Pixels(image)
+    for r in shots { print("BESTSHOT  \(name) light \(px.light(in: r.crop))") }
     for (i, r) in shots.enumerated() { print("BESTSHOT  \(name) caption \(i + 1): \(r.sees) | \(r.why) | \(r.tip)") }
     let classify = VNClassifyImageRequest()
     try? VNImageRequestHandler(ciImage: image).perform([classify])

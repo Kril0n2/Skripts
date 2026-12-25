@@ -69,7 +69,7 @@ struct CameraView: View {
         switch Demo.screen {
         case "guide", "framed":
             DispatchQueue.main.asyncAfter(deadline: .now() + 1) { camera.beginFraming() }
-            if Demo.screen == "framed" { DispatchQueue.main.asyncAfter(deadline: .now() + 11) { camera.demoFramed() } }
+            if Demo.screen == "framed" { DispatchQueue.main.asyncAfter(deadline: .now() + 16) { camera.demoFramed() } }
         case .some: camera.editing = Shot(image: Demo.image, edits: Enhancer.best(for: Demo.image, style: .original))
         case nil: break
         }
@@ -208,7 +208,7 @@ struct CameraView: View {
                         .background(.black.opacity(0.7), in: .capsule)
                 }
             }
-            .overlay { if camera.phase == .scanning { ScanCount() } }
+            .overlay { if camera.phase == .scanning { ScanRing() } }
             .overlay { FramingOverlay(phase: camera.phase, box: camera.box,
                                       shot: camera.shots.indices.contains(camera.shotIndex) ? camera.shots[camera.shotIndex] : nil) }
             .overlay {
@@ -348,18 +348,20 @@ private struct Grid3: Shape {
     }
 }
 
-/// Counts 3, 2, 1 while the search runs, and waits on 1 if it needs longer.
-private struct ScanCount: View {
-    @State private var start = Date()
+/// Turns for as long as the search needs: the hint below says what it's doing.
+private struct ScanRing: View {
+    @State private var turning = false
 
     var body: some View {
-        TimelineView(.periodic(from: start, by: 0.25)) { t in
-            let n = max(1, 3 - Int(t.date.timeIntervalSince(start) / 1.4))
-            Text("\(n)").font(.system(size: 64, weight: .semibold)).foregroundStyle(.white).shadow(radius: 6)
-                .contentTransition(.numericText()).animation(.snappy, value: n)
-        }
-        .allowsHitTesting(false)
-        .accessibilityHidden(true)
+        Circle().trim(from: 0, to: 0.28)
+            .stroke(.accent, style: StrokeStyle(lineWidth: 4, lineCap: .round))
+            .frame(width: 64, height: 64)
+            .rotationEffect(.degrees(turning ? 360 : 0))
+            .overlay { Image(systemName: "sparkles").font(.title2).foregroundStyle(.accent) }
+            .shadow(radius: 6)
+            .onAppear { withAnimation(.linear(duration: 1.1).repeatForever(autoreverses: false)) { turning = true } }
+            .allowsHitTesting(false)
+            .accessibilityHidden(true)
     }
 }
 

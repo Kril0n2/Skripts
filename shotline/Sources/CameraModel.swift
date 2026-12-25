@@ -268,19 +268,24 @@ final class CameraModel: NSObject, ObservableObject {
         stopTracking()
         guard findsShots, previewSize.width > 0 else { beginSizing(); return }
         phase = .scanning
-        hint = "Finding your shot… hold steady"
+        hint = "Looking around… hold steady"
         let scan = Scan(
             visible: Geometry.normalizedRect(view: CGRect(origin: .zero, size: previewSize), source: sourceSize, view: previewSize),
             aspect: ratio.value, zoomRoom: zoomLimits.upperBound / startZoom)
         // Let a zoom-out finish before looking.
         videoQueue.asyncAfter(deadline: .now() + (zoomingOut ? 1.2 : 0.1)) {
             #if targetEnvironment(simulator)
-            let result = BestShot.find(in: Demo.image, visible: scan.visible, aspect: scan.aspect, zoomRoom: scan.zoomRoom)
+            let result = BestShot.find(in: Demo.image, visible: scan.visible, aspect: scan.aspect, zoomRoom: scan.zoomRoom, progress: self.report)
             DispatchQueue.main.async { self.found(result) }
             #else
             self.scan = scan
             #endif
         }
+    }
+
+    /// Says what the search is doing right now.
+    private func report(_ step: String) {
+        DispatchQueue.main.async { if self.phase == .scanning { self.hint = step + " hold steady" } }
     }
 
     /// Drawing a box by hand also replaces a found shot.
@@ -527,7 +532,7 @@ extension CameraModel: AVCaptureVideoDataOutputSampleBufferDelegate {
             let still = Renderer.thumbnail(CIImage(cvPixelBuffer: frame), longSide: 2400)
             let id = scanID
             scanQueue.async {
-                let shots = BestShot.find(in: still, visible: scan.visible, aspect: scan.aspect, zoomRoom: scan.zoomRoom)
+                let shots = BestShot.find(in: still, visible: scan.visible, aspect: scan.aspect, zoomRoom: scan.zoomRoom, progress: self.report)
                 self.videoQueue.async { if id == self.scanID { self.scanned = (still, shots) } }
             }
         }

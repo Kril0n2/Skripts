@@ -26,35 +26,44 @@ enum BestShot {
     /// Up to three different shots, best first. Rects are normalized with a top-left origin.
     /// `visible` is the part of the image on screen, `aspect` is width / height of the photo,
     /// `zoomRoom` is how much further the camera can zoom.
-    static func find(in image: CIImage, visible: CGRect, aspect: CGFloat, zoomRoom: CGFloat, budget: TimeInterval = 4) -> [Result] {
+    static func find(in image: CIImage, visible: CGRect, aspect: CGFloat, zoomRoom: CGFloat, budget: TimeInterval = 8,
+                     progress: (String) -> Void = { _ in }) -> [Result] {
         let start = Date()
         let size = image.extent.size
         let area = scaled(visible.intersection(CGRect(x: 0, y: 0, width: 1, height: 1)), by: size)
+        progress("Looking around…")
         let scene = look(at: image)
+        let pixels = Pixels(image)
         let found = scene.subjects.map { Subject(rect: scaled($0.rect, by: size), weight: $0.weight, name: $0.name) }
             .filter { area.intersection($0.rect).width > 0 }
+        // With nobody in it, it's a scenery photo: light, colour and overall beauty matter more than any one object.
+        let isScenery = !found.contains { !$0.name.isEmpty }
+        let framing = isScenery ? 0.6 : 1.0, light = isScenery ? 1.0 : 0.4, beauty = isScenery ? 1.2 : 0.7
         let unit = CGSize(width: 1 / size.width, height: 1 / size.height)
         let minWidth = area.width / max(zoomRoom, 1.2)
 
         func rules(_ crop: CGRect) -> Double {
             let drawn = scene.attention.share(in: scaled(crop, by: unit))
             let share = Double(crop.width * crop.height / (area.width * area.height))
-            return composition(crop, subjects: found, area: area) + 0.3 * (drawn - 0.5 * share)
+            let framed = composition(crop, subjects: found, area: area) + 0.3 * (drawn - 0.5 * share)
+            return framing * framed + light * pixels.light(in: scaled(crop, by: unit)).score
         }
         func judged(_ crop: CGRect, _ rules: Double) -> Scored {
-            Scored(crop: crop, score: rules + 0.7 * appeal(of: cut(crop, from: image)))
+            Scored(crop: crop, score: rules + beauty * appeal(of: cut(crop, from: image)))
         }
         func timeLeft(_ share: Double) -> Bool { Date().timeIntervalSince(start) < budget * share }
 
         // 1. The cheap rules rank everything; the photo-quality model then judges a varied set of leaders.
-        let ranked = candidates(subjects: found.map(\.rect), in: area, aspect: aspect, minWidth: minWidth)
+        let ranked = candidates(subjects: found.map(\.rect), in: area, aspect: aspect, minWidth: minWidth, dense: isScenery)
             .map { Scored(crop: $0, score: rules($0)) }.sorted { $0.score > $1.score }
         var pool: [Scored] = []
-        for c in different(ranked, overlap: 0.8, limit: 40) {
+        progress("Comparing shots…")
+        for c in different(ranked, overlap: 0.8, limit: 90) {
             if !pool.isEmpty, !timeLeft(0.6) { break }
             pool.append(judged(c.crop, c.score))
         }
 
+        progress("Checking light and color…")
         // 2. Nudge and resize the best few, keeping whatever scores higher.
         var finalists = different(pool.sorted { $0.score > $1.score }, overlap: 0.35, limit: 3)
         for step in [0.12, 0.06, 0.03] as [CGFloat] {
@@ -65,8 +74,8 @@ enum BestShot {
                     let center = CGPoint(x: from.midX + dx * step * from.width, y: from.midY + dy * step * from.height)
                     let crop = fitted(width: from.width * (1 + grow * step), center: center, in: area, aspect: aspect, minWidth: minWidth)
                     let r = rules(crop)
-                    // The model can add at most 0.7, so skip what cannot win.
-                    guard r + 0.7 > finalists[i].score else { continue }
+                    // The model can add at most `beauty`, so skip what cannot win.
+                    guard r + beauty > finalists[i].score else { continue }
                     let tried = judged(crop, r)
                     if tried.score > finalists[i].score { finalists[i] = tried }
                 }
@@ -90,7 +99,8 @@ enum BestShot {
             let picture = cut(shot.crop, from: image)
             return Result(crop: scaled(shot.crop, by: unit), anchor: scaled(anchor, by: unit), score: shot.score,
                           sees: title(whole) ?? label(of: picture),
-                          why: reasons(crop: shot.crop, subject: inside, faces: faces, clipped: clipped, closeUp: closeUp),
+                          why: reasons(crop: shot.crop, subject: inside, faces: faces, clipped: clipped, closeUp: closeUp,
+                                       light: isScenery ? pixels.light(in: scaled(shot.crop, by: unit)) : nil),
                           tip: tip(for: Renderer.average(picture)))
         }
     }
@@ -103,8 +113,13 @@ enum BestShot {
     }
 
     /// The two most telling things measured about the framing, in plain words.
-    static func reasons(crop: CGRect, subject: CGRect?, faces: Int, clipped: Bool, closeUp: Bool = false) -> String {
+    static func reasons(crop: CGRect, subject: CGRect?, faces: Int, clipped: Bool, closeUp: Bool = false,
+                        light: Pixels.Light? = nil) -> String {
         var out: [String] = []
+        if let light {
+            if light.color > 0.6 { out.append("rich color") }
+            if light.contrast > 0.75, light.blown < 0.03 { out.append("striking light") }
+        }
         if faces > 1 { out.append("everyone's in frame") }
         if let s = subject {
             let x = (s.midX - crop.minX) / crop.width
@@ -157,7 +172,10 @@ enum BestShot {
         if seen > 0 { return seen == 1 ? "Person" : "\(seen) people" }
         let results = request.results ?? []
         if results.contains(where: { $0.identifier == "people" && $0.confidence > 0.35 }) { return "People" }
-        let labels = results.filter { $0.confidence > 0.35 && !vague.contains($0.identifier) }
+        // "Sky" or "grass" only when there is nothing better to say.
+        let clear = results.filter { $0.confidence > 0.35 && !vague.contains($0.identifier) }
+        let things = clear.filter { !backdrop.contains($0.identifier) }
+        let labels = things.isEmpty ? clear : things
         guard let top = labels.map(\.confidence).max() else { return "Best view" }
         // Ties run from general to specific (bird, eagle), so take the last.
         guard let best = labels.last(where: { $0.confidence > top - 0.005 }) else { return "Best view" }
@@ -166,6 +184,7 @@ enum BestShot {
 
     private static func capitalized(_ text: String) -> String { text.prefix(1).uppercased() + text.dropFirst() }
 
+    private static let backdrop: Set<String> = ["sky", "grass", "land", "water", "water_body", "ground", "road", "path", "floor", "wall"]
     private static let vague: Set<String> = [
         "animal", "mammal", "canine", "feline", "ungulates", "outdoor", "structure", "material", "people", "adult", "clothing",
         "plant", "land", "wood_processed", "wood_natural", "textile", "conveyance", "vehicle", "machine", "raptor", "liquid", "food",
@@ -198,7 +217,7 @@ enum BestShot {
     }
 
     /// Crops that put each subject at several sizes on the centre and thirds, then a general sweep.
-    static func candidates(subjects: [CGRect], in area: CGRect, aspect: CGFloat, minWidth: CGFloat) -> [CGRect] {
+    static func candidates(subjects: [CGRect], in area: CGRect, aspect: CGFloat, minWidth: CGFloat, dense: Bool = false) -> [CGRect] {
         var out: [CGRect] = []
         let widest = min(area.width, area.height * aspect)
         func add(width: CGFloat, center: CGPoint) {
@@ -218,9 +237,11 @@ enum BestShot {
                 }
             }
         }
-        for scale in [0.6, 0.42, 0.3] as [CGFloat] {
-            for y in [0.5, 0.25, 0.75] as [CGFloat] {
-                for x in [0.5, 0.25, 0.75] as [CGFloat] {
+        let scales: [CGFloat] = dense ? [0.85, 0.7, 0.55, 0.42, 0.3] : [0.6, 0.42, 0.3]
+        let spots: [CGFloat] = dense ? [0.5, 0.35, 0.65, 0.2, 0.8] : [0.5, 0.25, 0.75]
+        for scale in scales {
+            for y in spots {
+                for x in spots {
                     add(width: widest * scale, center: CGPoint(x: area.minX + area.width * x, y: area.minY + area.height * y))
                 }
             }
@@ -313,9 +334,8 @@ enum BestShot {
             Subject(rect: $0.insetBy(dx: -$0.width * 0.4, dy: -$0.height * 0.4), weight: faceWeight, name: "person")
         }
         var all: [Subject] = []
-        for (pet, id) in [("dog", VNAnimalIdentifier.dog), ("cat", VNAnimalIdentifier.cat)] {
-            let seen = (animals.results ?? []).filter { $0.labels.first?.identifier == id.rawValue }
-            all += top(seen.map(\.boundingBox), 2, 0.4, pet)
+        for box in (animals.results ?? []).prefix(4) {
+            all += top([box.boundingBox], 1, 0.4, pet(at: box.boundingBox, in: image) ?? box.labels.first?.identifier.lowercased() ?? "")
         }
         all += heads
         all += top(cutouts.results?.first.map { boxes(in: $0.instanceMask) }, 3, 0.35)
@@ -324,6 +344,22 @@ enum BestShot {
         // The attention map already counts in the ranking, so its box is only a fallback.
         if all.isEmpty { all += top(eye.results?.first?.salientObjects?.map(\.boundingBox), 1, 0.15) }
         return (distinct(all), Attention(eye.results?.first?.pixelBuffer))
+    }
+
+    /// The pet detector mixes up cats and dogs, so ask the general classifier which one this is.
+    private static func pet(at box: CGRect, in image: CIImage) -> String? {
+        let e = image.extent
+        let r = CGRect(x: e.minX + box.minX * e.width, y: e.minY + box.minY * e.height, width: box.width * e.width, height: box.height * e.height)
+        let near = r.insetBy(dx: -r.width * 0.15, dy: -r.height * 0.15).intersection(e)
+        let picture = image.cropped(to: near).transformed(by: CGAffineTransform(translationX: -near.minX, y: -near.minY))
+        let request = VNClassifyImageRequest()
+        try? VNImageRequestHandler(ciImage: Renderer.thumbnail(picture, longSide: 512)).perform([request])
+        func sure(_ names: Set<String>) -> Float {
+            (request.results ?? []).filter { names.contains($0.identifier) }.map(\.confidence).max() ?? 0
+        }
+        let cat = sure(["cat", "feline", "adult_cat", "kitten"]), dog = sure(["dog", "canine"])
+        guard max(cat, dog) > 0.15 else { return nil }
+        return cat > dog ? "cat" : "dog"
     }
 
     /// Several detectors often report the same thing: keep it once, at its highest weight, with whichever name is known.

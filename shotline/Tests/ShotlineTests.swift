@@ -181,4 +181,17 @@ final class ShotlineTests: XCTestCase {
         XCTAssertTrue(BestShot.tip(for: [240, 240, 240, 255]).hasPrefix("Very bright"))
         XCTAssertTrue(BestShot.tip(for: [128, 128, 128, 255]).hasPrefix("Nice"))
     }
+
+    func testLightMeasuresColorAndCleanEdges() {
+        let sky = CIImage(color: CIColor(red: 0.3, green: 0.6, blue: 1)).cropped(to: CGRect(x: 0, y: 0, width: 200, height: 200))
+        let tree = CIImage(color: CIColor(red: 0.05, green: 0.15, blue: 0.02)).cropped(to: CGRect(x: 80, y: 0, width: 40, height: 140))
+        let p = Pixels(tree.composited(over: sky))
+        let sliced = p.light(in: CGRect(x: 0, y: 0.5, width: 1, height: 0.5)), whole = p.light(in: CGRect(x: 0, y: 0, width: 1, height: 1))
+        XCTAssertGreaterThan(sliced.messyEdge, whole.messyEdge + 0.3)
+        XCTAssertGreaterThan(whole.score, sliced.score)
+        XCTAssertGreaterThan(whole.color, Pixels(gray).light(in: CGRect(x: 0, y: 0, width: 1, height: 1)).color + 0.2)
+        let white = Pixels(CIImage(color: .white).cropped(to: sky.extent)).light(in: CGRect(x: 0, y: 0, width: 1, height: 1))
+        XCTAssertEqual(white.blown, 1, accuracy: 0.01)
+        XCTAssertLessThan(white.score, 0)
+    }
 }

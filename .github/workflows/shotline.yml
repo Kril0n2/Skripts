@@ -28,8 +28,11 @@ jobs:
           for n in china flower; do
             curl -fsSL --retry 3 -o photos/$n.jpg https://raw.githubusercontent.com/scikit-learn/scikit-learn/main/sklearn/datasets/images/$n.jpg
           done
-          swiftc -O -swift-version 5 -target arm64-apple-macosx15.0 Sources/{Geometry,Renderer,BestShot}.swift Tools/main.swift -o judge
-          ./judge photos/*.jpg
+          K=https://raw.githubusercontent.com/MohamedBakrAli/Kodak-Lossless-True-Color-Image-Suite/master/PhotoCD_PCD0992
+          for n in 13 14 16 19 21 22 24; do curl -fsSL --retry 3 -o photos/k$n.png $K/$n.png; done
+          curl -fsSL --retry 3 -o photos/cats.png https://raw.githubusercontent.com/huggingface/transformers/main/tests/fixtures/tests_samples/COCO/000000039769.png
+          swiftc -O -swift-version 5 -target arm64-apple-macosx15.0 Sources/{Geometry,Renderer,Beauty,BestShot}.swift Tools/main.swift -o judge
+          printf '%s\0' photos/* | xargs -0 -n 1 -P 3 ./judge
   build:
     if: ${{ !contains(github.event.head_commit.message, '[judge only]') }}
     runs-on: ${{ matrix.os }}
@@ -78,7 +81,7 @@ jobs:
           for s in camera guide framed editor adjust effects; do
             args=(); [ $s = camera ] || args=(-demo $s)
             xcrun simctl launch --terminate-running-process "$SIM" com.personal.Shotline "${args[@]}"
-            case $s in camera) sleep 8;; guide) sleep 14;; framed) sleep 18;; *) sleep 30;; esac
+            case $s in camera) sleep 8;; guide) sleep 18;; framed) sleep 22;; *) sleep 30;; esac
             xcrun simctl io "$SIM" screenshot shots/$s.png
           done
       - uses: actions/upload-artifact@v4
