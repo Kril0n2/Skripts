@@ -22,7 +22,7 @@ enum BestShot {
             .map { crop -> (crop: CGRect, score: Double) in
                 let drawn = scene.attention.share(in: scaled(crop, by: unit))
                 let share = Double(crop.width * crop.height / (area.width * area.height))
-                return (crop, composition(crop, subjects: found, area: area) + 0.5 * (drawn - 0.5 * share))
+                return (crop, composition(crop, subjects: found, area: area) + 0.3 * (drawn - 0.5 * share))
             }
             .sorted { $0.score > $1.score }
         let start = Date()
@@ -69,21 +69,27 @@ enum BestShot {
         return out
     }
 
-    /// Rewards a whole, well-sized subject, and punishes one cut by the edge or a crop too small to look sharp.
+    /// A photo is about one thing: rewards the best whole, well-sized subject, with a little extra for company.
+    /// Punishes cutting subjects off, framing that barely changes anything, and crops too small to look sharp.
     static func composition(_ crop: CGRect, subjects: [Subject], area: CGRect) -> Double {
-        var score = 0.0
+        var whole: [Double] = [], cuts: [Double] = []
         for s in subjects {
             let overlap = crop.intersection(s.rect)
             let inside = overlap.isNull ? 0 : Double(overlap.width * overlap.height / (s.rect.width * s.rect.height))
             if inside > 0.99 {
                 let fill = Double(max(s.rect.width / crop.width, s.rect.height / crop.height))
-                score += s.weight * (1 - min(abs(fill - 0.55) / 0.55, 1))
+                whole.append(s.weight * (1 - min(abs(fill - 0.6) / 0.6, 1)))
             } else {
-                score -= 1.5 * s.weight * min(1, inside * 2, (1 - inside) * 4)
+                cuts.append(s.weight * min(1, inside * 2, (1 - inside) * 4))
             }
         }
-        score -= 0.3 * max(0, Double(crop.width / min(area.width, area.height * crop.width / crop.height)) - 0.7)
-        return score - 0.12 * max(0, log2(Double(area.width / crop.width) / 8))
+        let main = whole.max() ?? 0
+        let company = whole.reduce(0, +) - main
+        // With a whole subject in the shot, a clipped neighbour is only background.
+        let cutCost = cuts.reduce(0, +) * (main > 0.08 ? 0.45 : 1.5)
+        let share = Double(crop.width / min(area.width, area.height * crop.width / crop.height))
+        return 1.5 * main + 0.15 * company - cutCost - 0.9 * max(0, share - 0.55)
+            - 0.12 * max(0, log2(Double(area.width / crop.width) / 8))
     }
 
     /// -1...1 from Vision's aesthetics model, or 0 where the model can't run.
@@ -119,7 +125,8 @@ enum BestShot {
         all += top(cutouts.results?.first.map { boxes(in: $0.instanceMask) }, 3, 0.35)
         all += top(people.results?.map(\.boundingBox), 2, 0.3)
         all += top(salient.results?.first?.salientObjects?.map(\.boundingBox), 2, 0.2)
-        all += top(eye.results?.first?.salientObjects?.map(\.boundingBox), 1, 0.15)
+        // The attention map already counts in the ranking, so its box is only a fallback.
+        if all.isEmpty { all += top(eye.results?.first?.salientObjects?.map(\.boundingBox), 1, 0.15) }
         return (distinct(all), Attention(eye.results?.first?.pixelBuffer))
     }
 
