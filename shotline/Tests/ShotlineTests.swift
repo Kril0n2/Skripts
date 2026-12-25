@@ -110,6 +110,13 @@ final class ShotlineTests: XCTestCase {
         XCTAssertGreaterThan(good, BestShot.composition(CGRect(x: 50, y: 100, width: 800, height: 1066), subjects: deer, area: area))
     }
 
+    func testABuildingTooBigToFitBeatsEmptyScenery() {
+        let area = CGRect(x: 0, y: 0, width: 640, height: 427)
+        let tower = [BestShot.Subject(rect: CGRect(x: 58, y: 30, width: 312, height: 397), weight: 0.35)]
+        let close = BestShot.composition(CGRect(x: 60, y: 60, width: 384, height: 256), subjects: tower, area: area)
+        XCTAssertGreaterThan(close, BestShot.composition(CGRect(x: 355, y: 118, width: 285, height: 190), subjects: tower, area: area) + 0.2)
+    }
+
     func testClippingAFaceCostsMoreThanAGroupGains() {
         let area = CGRect(x: 0, y: 0, width: 900, height: 1200)
         let two = [200, 420].map { BestShot.Subject(rect: CGRect(x: $0, y: 400, width: 100, height: 120), weight: BestShot.faceWeight) }

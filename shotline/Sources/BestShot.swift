@@ -79,7 +79,9 @@ enum BestShot {
             .filter { $0.offset == 0 || $0.element.score > max(sorted[0].score - 0.3, 0.5) }.map(\.element)
         return worthShowing.enumerated().compactMap { rank, shot in
             let whole = found.filter { shot.crop.contains($0.rect) }
-            let clipped = found.contains { isClipped($0.rect, by: shot.crop) }
+            let big = found.filter { isTooBig($0, in: area, aspect: aspect) }
+            let closeUp = big.contains { cover(of: shot.crop, by: $0.rect) > 0.5 }
+            let clipped = !closeUp && found.contains { isClipped($0.rect, by: shot.crop) }
             // An alternative that only shows part of something is not worth offering.
             if rank > 0, whole.isEmpty, clipped { return nil }
             let inside = whole.max { $0.weight < $1.weight }?.rect
@@ -88,7 +90,7 @@ enum BestShot {
             let picture = cut(shot.crop, from: image)
             return Result(crop: scaled(shot.crop, by: unit), anchor: scaled(anchor, by: unit), score: shot.score,
                           sees: title(whole) ?? label(of: picture),
-                          why: reasons(crop: shot.crop, subject: inside, faces: faces, clipped: clipped),
+                          why: reasons(crop: shot.crop, subject: inside, faces: faces, clipped: clipped, closeUp: closeUp),
                           tip: tip(for: Renderer.average(picture)))
         }
     }
@@ -101,7 +103,7 @@ enum BestShot {
     }
 
     /// The two most telling things measured about the framing, in plain words.
-    static func reasons(crop: CGRect, subject: CGRect?, faces: Int, clipped: Bool) -> String {
+    static func reasons(crop: CGRect, subject: CGRect?, faces: Int, clipped: Bool, closeUp: Bool = false) -> String {
         var out: [String] = []
         if faces > 1 { out.append("everyone's in frame") }
         if let s = subject {
@@ -111,7 +113,8 @@ enum BestShot {
             else if min(abs(x - 1 / 3), abs(x - 2 / 3)) < 0.07 { out.append("on the thirds line") }
             if fill > 0.45 { out.append("fills the frame") } else if fill < 0.3 { out.append("room to breathe") }
         }
-        if !clipped { out.append(subject == nil ? "clean, simple scene" : "nothing cut off") }
+        if closeUp, subject == nil { out += ["fills the frame", "strong detail"] }
+        if !clipped, !closeUp { out.append(subject == nil ? "clean, simple scene" : "nothing cut off") }
         if out.isEmpty { out.append("top photo score") }
         let text = out.prefix(2).joined(separator: " · ")
         return capitalized(text)
@@ -225,6 +228,18 @@ enum BestShot {
         return out
     }
 
+    /// No zoomed-in shot could hold all of it. Faces, people and pets always count as cut off instead.
+    static func isTooBig(_ s: Subject, in area: CGRect, aspect: CGFloat) -> Bool {
+        let widest = min(area.width, area.height * aspect)
+        return s.name.isEmpty && (s.rect.width > widest * 0.9 || s.rect.height > widest / aspect * 0.9)
+    }
+
+    /// How much of the crop `r` fills, 0...1.
+    static func cover(of crop: CGRect, by r: CGRect) -> Double {
+        let i = crop.intersection(r)
+        return i.isNull ? 0 : Double(i.width * i.height / (crop.width * crop.height))
+    }
+
     /// A photo is about one thing: rewards the best whole, well-sized subject, with a little extra for company.
     /// Punishes cutting subjects off, framing that barely changes anything, and crops too small to look sharp.
     static func composition(_ crop: CGRect, subjects: [Subject], area: CGRect) -> Double {
@@ -232,6 +247,13 @@ enum BestShot {
         var main = 0.0, mainWeight = 0.0
         for s in subjects {
             let overlap = crop.intersection(s.rect)
+            if isTooBig(s, in: area, aspect: crop.width / crop.height) {
+                // A building that can't fit is worth a close view: the more of the frame it fills, the better.
+                let value = s.weight * 0.8 * min(cover(of: crop, by: s.rect) / 0.7, 1)
+                whole.append(value)
+                if value > main { main = value; mainWeight = s.weight }
+                continue
+            }
             let inside = overlap.isNull ? 0 : Double(overlap.width * overlap.height / (s.rect.width * s.rect.height))
             if inside > 0.99 {
                 let fill = Double(max(s.rect.width / crop.width, s.rect.height / crop.height))
