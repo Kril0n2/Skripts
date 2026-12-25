@@ -89,6 +89,41 @@ final class ShotlineTests: XCTestCase {
         XCTAssertEqual(square.width, square.height, accuracy: 1)
     }
 
+    func testAutoBrightensADullPhoto() {
+        let dull = Renderer.render(Demo.image, Edits(exposure: -0.8))
+        let fixed = Renderer.render(dull, Edits(auto: 1))
+        XCTAssertEqual(fixed.extent, dull.extent)
+        XCTAssertGreaterThan(average(fixed)[1], average(dull)[1])
+    }
+
+    // MARK: Best shot
+
+    func testCandidatesKeepShapeAndStayInside() {
+        let area = CGRect(x: 0, y: 150, width: 900, height: 900)
+        let all = BestShot.candidates(subjects: [CGRect(x: 850, y: 160, width: 40, height: 60)], in: area, aspect: 0.75, minWidth: 60)
+        XCTAssertGreaterThan(all.count, 15)
+        for c in all {
+            XCTAssertEqual(c.width / c.height, 0.75, accuracy: 0.001)
+            XCTAssertTrue(area.insetBy(dx: -0.01, dy: -0.01).contains(c))
+        }
+    }
+
+    func testCompositionPrefersAWholeSubject() {
+        let area = CGRect(x: 0, y: 0, width: 900, height: 1200)
+        let deer = [BestShot.Subject(rect: CGRect(x: 300, y: 700, width: 150, height: 190), weight: 0.4)]
+        let good = BestShot.composition(CGRect(x: 250, y: 640, width: 260, height: 346), subjects: deer, area: area)
+        XCTAssertGreaterThan(good, BestShot.composition(CGRect(x: 380, y: 640, width: 260, height: 346), subjects: deer, area: area))
+        XCTAssertGreaterThan(good, BestShot.composition(CGRect(x: 50, y: 100, width: 800, height: 1066), subjects: deer, area: area))
+    }
+
+    func testFindReturnsAUsableShot() throws {
+        let start = Date()
+        let r = try XCTUnwrap(BestShot.find(in: Demo.image, visible: CGRect(x: 0, y: 0, width: 1, height: 1), aspect: 0.75, zoomRoom: 20))
+        print("BESTSHOT crop \(r.crop) anchor \(r.anchor) took \(Date().timeIntervalSince(start)) appeal \(BestShot.appeal(of: Demo.image))")
+        XCTAssertTrue(CGRect(x: -0.001, y: -0.001, width: 1.002, height: 1.002).contains(r.crop))
+        XCTAssertLessThan(r.crop.width, 0.9)
+    }
+
     func testSavedFileIsFullSize() throws {
         let data = try XCTUnwrap(Renderer.encode(gray, Edits(look: .cine)))
         XCTAssertEqual(Renderer.load(data)?.extent.size, gray.extent.size)

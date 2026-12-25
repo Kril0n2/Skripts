@@ -1,0 +1,139 @@
+import CoreImage
+import Vision
+
+/// Finds the best photo hiding inside a wider frame, using Apple's on-device photo-quality model.
+enum BestShot {
+    struct Subject { var rect: CGRect; var weight: Double }
+    struct Result { var crop: CGRect; var anchor: CGRect }   // anchor: the part worth tracking
+
+    /// Rects are normalized with a top-left origin. `visible` is the part of the image on screen,
+    /// `aspect` is width / height of the photo, `zoomRoom` is how much further the camera can zoom.
+    static func find(in image: CIImage, visible: CGRect, aspect: CGFloat, zoomRoom: CGFloat, budget: TimeInterval = 1.2) -> Result? {
+        let size = image.extent.size
+        let area = scaled(visible.intersection(CGRect(x: 0, y: 0, width: 1, height: 1)), by: size)
+        let found = subjects(in: image).map { Subject(rect: scaled($0.rect, by: size), weight: $0.weight) }
+            .filter { area.intersection($0.rect).width > 0 }
+        let start = Date()
+        var best: (crop: CGRect, score: Double)?
+        for crop in candidates(subjects: found.map(\.rect), in: area, aspect: aspect, minWidth: area.width / max(zoomRoom, 1.2)) {
+            if best != nil, Date().timeIntervalSince(start) > budget { break }
+            let total = appeal(of: cut(crop, from: image)) + composition(crop, subjects: found, area: area)
+            if total > best?.score ?? -.infinity { best = (crop, total) }
+        }
+        guard let crop = best?.crop else { return nil }
+        let inside = found.filter { crop.contains($0.rect) }.max { $0.weight < $1.weight }?.rect
+        let anchor = inside ?? crop.insetBy(dx: crop.width * 0.2, dy: crop.height * 0.2)
+        let unit = CGSize(width: 1 / size.width, height: 1 / size.height)
+        return Result(crop: scaled(crop, by: unit), anchor: scaled(anchor, by: unit))
+    }
+
+    /// Crops that put each subject at several sizes on the centre and thirds, then a general sweep.
+    static func candidates(subjects: [CGRect], in area: CGRect, aspect: CGFloat, minWidth: CGFloat) -> [CGRect] {
+        var out: [CGRect] = []
+        let widest = min(area.width, area.height * aspect)
+        func add(width: CGFloat, center: CGPoint) {
+            let w = min(max(width, minWidth), widest * 0.85), h = w / aspect
+            let r = CGRect(x: min(max(center.x - w / 2, area.minX), area.maxX - w),
+                           y: min(max(center.y - h / 2, area.minY), area.maxY - h), width: w, height: h)
+            let isNew = !out.contains { abs($0.midX - r.midX) + abs($0.midY - r.midY) + abs($0.width - r.width) < r.width * 0.08 }
+            if isNew { out.append(r) }
+        }
+        for s in subjects {
+            for fill in [0.55, 0.75, 0.35] as [CGFloat] {
+                let w = max(s.width, s.height * aspect) / fill, h = w / aspect
+                for (x, y) in [(0.5, 0.5), (1 / 3, 0.5), (2 / 3, 0.5), (0.5, 0.6), (1 / 3, 0.6), (2 / 3, 0.6)] as [(CGFloat, CGFloat)] {
+                    add(width: w, center: CGPoint(x: s.midX + (0.5 - x) * w, y: s.midY + (0.5 - y) * h))
+                }
+            }
+        }
+        for scale in [0.5, 0.7] as [CGFloat] {
+            for y in [0.5, 0.25, 0.75] as [CGFloat] {
+                for x in [0.5, 0.25, 0.75] as [CGFloat] {
+                    add(width: widest * scale, center: CGPoint(x: area.minX + area.width * x, y: area.minY + area.height * y))
+                }
+            }
+        }
+        return out
+    }
+
+    /// Rewards a whole, well-sized subject, and punishes one cut by the edge or a crop too small to look sharp.
+    static func composition(_ crop: CGRect, subjects: [Subject], area: CGRect) -> Double {
+        var score = 0.0
+        for s in subjects {
+            let overlap = crop.intersection(s.rect)
+            let inside = overlap.isNull ? 0 : Double(overlap.width * overlap.height / (s.rect.width * s.rect.height))
+            if inside > 0.99 {
+                let fill = Double(max(s.rect.width / crop.width, s.rect.height / crop.height))
+                score += s.weight * (1 - min(abs(fill - 0.55) / 0.55, 1))
+            } else if inside > 0.02 {
+                score -= s.weight * (1 - inside)
+            }
+        }
+        return score - 0.12 * max(0, log2(Double(area.width / crop.width) / 8))
+    }
+
+    /// -1...1 from Vision's aesthetics model, or 0 where the model can't run.
+    static func appeal(of image: CIImage) -> Double {
+        let small = Renderer.thumbnail(image, longSide: 384)
+        let request = VNCalculateImageAestheticsScoresRequest()
+        try? VNImageRequestHandler(ciImage: small).perform([request])
+        return Double(request.results?.first?.overallScore ?? 0)
+    }
+
+    private static func subjects(in image: CIImage) -> [Subject] {
+        let animals = VNRecognizeAnimalsRequest()
+        let faces = VNDetectFaceRectanglesRequest()
+        let people = VNDetectHumanRectanglesRequest()
+        people.upperBodyOnly = false
+        let salient = VNGenerateObjectnessBasedSaliencyImageRequest()
+        let eye = VNGenerateAttentionBasedSaliencyImageRequest()
+        let handler = VNImageRequestHandler(ciImage: image)
+        for r in [animals, faces, people, salient, eye] as [VNRequest] { try? handler.perform([r]) }
+
+        func top(_ rects: [CGRect]?, _ count: Int, _ weight: Double) -> [Subject] {
+            (rects ?? []).map(Geometry.flipped).filter { $0.width * $0.height < 0.5 && $0.width > 0.01 }
+                .sorted { $0.width * $0.height > $1.width * $1.height }.prefix(count)
+                .map { Subject(rect: $0, weight: weight) }
+        }
+        let heads = top(faces.results?.map(\.boundingBox), 2, 0.4).map {
+            Subject(rect: $0.rect.insetBy(dx: -$0.rect.width * 0.4, dy: -$0.rect.height * 0.4), weight: $0.weight)
+        }
+        return top(animals.results?.map(\.boundingBox), 2, 0.4) + heads
+            + top(people.results?.map(\.boundingBox), 2, 0.3)
+            + top(salient.results?.first?.salientObjects?.map(\.boundingBox), 2, 0.2)
+            + top(eye.results?.first?.salientObjects?.map(\.boundingBox), 1, 0.15)
+    }
+
+    private static func scaled(_ r: CGRect, by s: CGSize) -> CGRect {
+        CGRect(x: r.minX * s.width, y: r.minY * s.height, width: r.width * s.width, height: r.height * s.height)
+    }
+
+    /// Core Image counts y from the bottom.
+    private static func cut(_ r: CGRect, from image: CIImage) -> CIImage {
+        let e = image.extent
+        let c = CGRect(x: e.minX + r.minX, y: e.maxY - r.maxY, width: r.width, height: r.height)
+        return image.cropped(to: c).transformed(by: CGAffineTransform(translationX: -c.minX, y: -c.minY))
+    }
+}
+
+/// Chooses the edits for the enhanced copy.
+enum Enhancer {
+    /// Apple's auto-enhance, light finishing, and a gentle colour look only when it scores higher.
+    static func best(for image: CIImage, style: Look) -> Edits {
+        var base = Edits()
+        base.auto = 1
+        base.sharpness = 0.25
+        base.vignette = 0.12
+        if style != .original { base.look = style; return base }
+
+        let small = Renderer.thumbnail(image, longSide: 512)
+        var best = (edits: base, score: BestShot.appeal(of: Renderer.render(small, base)) + 0.02)
+        for look in [Look.cine, .honey, .sienna, .arctic, .dusk, .moss] {
+            var e = base
+            e.look = look; e.strength = 0.45
+            let score = BestShot.appeal(of: Renderer.render(small, e))
+            if score > best.score { best = (e, score) }
+        }
+        return best.edits
+    }
+}

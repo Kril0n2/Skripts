@@ -1,11 +1,12 @@
 import AVFoundation
+import Photos
 import SwiftUI
 import Vision
 
 struct Shot: Identifiable {
     let id = UUID()
     let image: CIImage
-    var look = Look.original
+    var edits = Edits()
 }
 
 enum Ratio: String, CaseIterable, Identifiable {
@@ -19,7 +20,7 @@ enum Ratio: String, CaseIterable, Identifiable {
 /// `@Published` state is only touched on main, the session on `sessionQueue`, and tracking on `videoQueue`.
 final class CameraModel: NSObject, ObservableObject {
     enum Access { case unknown, ready, denied, unavailable }
-    enum Phase { case idle, sizing, guiding, framed }
+    enum Phase { case idle, scanning, sizing, guiding, framed }
 
     @Published var access = Access.unknown
     @Published var phase = Phase.idle
@@ -31,19 +32,25 @@ final class CameraModel: NSObject, ObservableObject {
     @Published var countdown: Int?
     @Published var zoom: CGFloat = 1         // as shown to the user: 0.5, 1, 2...
     @Published var presets: [CGFloat] = [0.5, 1, 2, 4, 8]
-    @Published var shot: Shot?
+    @Published var style = Look.original     // .original means "choose for me"
+    @Published var editing: Shot?
+    @Published var last: Shot?
+    @Published var thumbnail: UIImage? = UIImage(contentsOfFile: CameraModel.thumbnailURL.path)
     @Published var isCapturing = false
 
-    static let idleHint = "Tap ✦ to scan a new scene"
+    static let idleHint = "Tap ✦ to find the best shot"
     static let sizingHint = "Size the frame. It locks when you let go."
+
+    static let thumbnailURL = URL.cachesDirectory.appending(path: "last.jpg")
 
     let session = AVCaptureSession()
     let previewLayer = AVCaptureVideoPreviewLayer()
     var previewSize = CGSize.zero
-    var suggestsFrames = true
+    var findsShots = true
 
     private let sessionQueue = DispatchQueue(label: "camera.session")
     private let videoQueue = DispatchQueue(label: "camera.video")
+    private let photoQueue = DispatchQueue(label: "camera.photo", qos: .userInitiated)
     private let photoOutput = AVCapturePhotoOutput()
     private let videoOutput = AVCaptureVideoDataOutput()
 
@@ -52,6 +59,7 @@ final class CameraModel: NSObject, ObservableObject {
     private var zoomLimits: ClosedRange<CGFloat> = 0.5...20
     private var zoomBeforeFraming: CGFloat = 1
     private var alignedFrames = 0
+    private var trackOffset = CGSize.zero    // from the tracked subject to the middle of the box
     private var countdownTask: Task<Void, Never>?
     private var rotation: AVCaptureDevice.RotationCoordinator?
     private var rotationObserver: NSKeyValueObservation?
@@ -65,7 +73,7 @@ final class CameraModel: NSObject, ObservableObject {
     private var trackRequest: VNTrackObjectRequest?
     private var trackHandler = VNSequenceRequestHandler()
     private var weakFrames = 0
-    private var wantsSuggestion = false
+    private var scan: Scan?
     private var lastSourceSize = CGSize.zero
 
     override init() {
@@ -73,6 +81,8 @@ final class CameraModel: NSObject, ObservableObject {
         previewLayer.session = session
         previewLayer.videoGravity = .resizeAspectFill
     }
+
+    private struct Scan { let visible: CGRect, aspect: CGFloat, zoomRoom: CGFloat }
 
     // MARK: Session
 
@@ -217,15 +227,59 @@ final class CameraModel: NSObject, ObservableObject {
 
     // MARK: Framing
 
+    /// The ✦ button: look for the best shot, or let the user draw one if that's switched off.
+    func beginFraming() {
+        let zoomingOut = phase == .framed
+        let startZoom = zoomingOut ? zoomBeforeFraming : zoom
+        if zoomingOut { setZoom(startZoom, animated: true) }
+        box = nil
+        guard findsShots, previewSize.width > 0 else { beginSizing(); return }
+        phase = .scanning
+        hint = "Finding the best shot…"
+        let scan = Scan(
+            visible: Geometry.normalizedRect(view: CGRect(origin: .zero, size: previewSize), source: sourceSize, view: previewSize),
+            aspect: ratio.value, zoomRoom: zoomLimits.upperBound / startZoom)
+        // Let a zoom-out finish before looking.
+        videoQueue.asyncAfter(deadline: .now() + (zoomingOut ? 1.2 : 0.1)) {
+            #if targetEnvironment(simulator)
+            let result = BestShot.find(in: Demo.image, visible: scan.visible, aspect: scan.aspect, zoomRoom: scan.zoomRoom)
+            DispatchQueue.main.async { self.found(result) }
+            #else
+            self.scan = scan
+            #endif
+        }
+    }
+
+    /// Drawing a box by hand also replaces a found shot.
     func beginSizing() {
-        if phase == .framed { setZoom(zoomBeforeFraming, animated: true) }
+        stopTracking()
         box = nil
         phase = .sizing
         hint = Self.sizingHint
-        if suggestsFrames {
-            // Let a zoom-out finish before looking at the scene.
-            videoQueue.asyncAfter(deadline: .now() + 0.3) { self.wantsSuggestion = true }
+    }
+
+    private func found(_ result: BestShot.Result?) {
+        guard phase == .scanning else { stopTracking(); return }
+        guard let result else {
+            beginSizing()
+            hint = "Nothing stood out. Drag a box around what you want."
+            return
         }
+        let crop = Geometry.viewRect(normalized: result.crop, source: sourceSize, view: previewSize)
+        let anchor = Geometry.viewRect(normalized: result.anchor, source: sourceSize, view: previewSize)
+        guide(to: crop, tracking: anchor)
+    }
+
+    private func guide(to crop: CGRect, tracking anchor: CGRect) {
+        box = crop
+        trackOffset = CGSize(width: crop.midX - anchor.midX, height: crop.midY - anchor.midY)
+        alignedFrames = 0
+        zoomBeforeFraming = zoom
+        phase = .guiding
+        hint = "Move until the frame meets the +"
+        #if !targetEnvironment(simulator)
+        focus(at: CGPoint(x: anchor.midX, y: anchor.midY))
+        #endif
     }
 
     func cancelFraming() {
@@ -241,34 +295,22 @@ final class CameraModel: NSObject, ObservableObject {
     }
 
     private func stopTracking() {
-        videoQueue.async { self.trackRequest = nil; self.wantsSuggestion = false }
+        videoQueue.async { self.trackRequest = nil; self.scan = nil }
     }
 
-    /// The subject inside `box` is now followed until it reaches the middle of the frame.
+    /// Follows the hand-drawn box until it reaches the middle of the frame.
     func lock() {
         guard phase == .sizing, let box, previewSize.width > 0 else { return }
-        phase = .guiding
-        hint = "Move until the frame meets the +"
-        alignedFrames = 0
-        zoomBeforeFraming = zoom
-        focus(at: CGPoint(x: box.midX, y: box.midY))
-        let normalized = Geometry.normalizedRect(view: box, source: sourceSize, view: previewSize)
-        let seed = Geometry.flipped(normalized).intersection(CGRect(x: 0, y: 0, width: 1, height: 1))
-        videoQueue.async {
-            self.wantsSuggestion = false
-            self.weakFrames = 0
-            self.trackHandler = VNSequenceRequestHandler()
-            let request = VNTrackObjectRequest(detectedObjectObservation: VNDetectedObjectObservation(boundingBox: seed))
-            request.trackingLevel = .accurate
-            self.trackRequest = request
-        }
+        guide(to: box, tracking: box)
+        let seed = Geometry.normalizedRect(view: box, source: sourceSize, view: previewSize)
+        videoQueue.async { self.startTracking(seed) }
     }
 
     private func subjectMoved(to normalized: CGRect) {
         guard phase == .guiding, let old = box else { return }
         let r = Geometry.viewRect(normalized: normalized, source: sourceSize, view: previewSize)
         // Follow the position only: the size is the framing the user chose.
-        let now = CGRect(x: r.midX - old.width / 2, y: r.midY - old.height / 2, width: old.width, height: old.height)
+        let now = CGRect(x: r.midX + trackOffset.width - old.width / 2, y: r.midY + trackOffset.height - old.height / 2, width: old.width, height: old.height)
         box = now
         let aligned = Geometry.isAligned(center: CGPoint(x: now.midX, y: now.midY), box: now.size, view: previewSize)
         alignedFrames = aligned ? alignedFrames + 1 : 0
@@ -281,13 +323,6 @@ final class CameraModel: NSObject, ObservableObject {
         box = nil
         hint = "Framed. Take the shot."
         setZoom(Geometry.targetZoom(current: zoom, box: size, view: previewSize, max: zoomLimits.upperBound), animated: true)
-    }
-
-    private func suggested(_ normalized: CGRect) {
-        guard phase == .sizing, box == nil, previewSize.width > 0 else { return }
-        let r = Geometry.viewRect(normalized: normalized, source: sourceSize, view: previewSize)
-        box = Geometry.box(around: r, aspect: ratio.value, in: previewSize)
-        hint = "Tap the frame to use it, or size your own."
     }
 
     // MARK: Capture
@@ -313,9 +348,10 @@ final class CameraModel: NSObject, ObservableObject {
     }
 
     private func capture() {
-        guard access == .ready, !isCapturing, shot == nil else { return }
+        guard access == .ready, !isCapturing else { return }
         #if targetEnvironment(simulator)
-        finish(Demo.image)
+        let data = Renderer.context.jpegRepresentation(of: Demo.image, colorSpace: Renderer.colorSpace)
+        photoQueue.async { self.process(data) }
         #else
         isCapturing = true
         let angle = rotation?.videoRotationAngleForHorizonLevelCapture ?? 90
@@ -334,17 +370,58 @@ final class CameraModel: NSObject, ObservableObject {
         #endif
     }
 
-    private func finish(_ image: CIImage?) {
-        isCapturing = false
-        guard let image else { hint = "That photo failed. Try again."; return }
-        shot = Shot(image: Renderer.crop(image, portraitAspect: ratio.value))
+    /// Runs on `photoQueue`: saves the untouched photo and an enhanced copy.
+    private func process(_ data: Data?) {
+        guard let data, let whole = Renderer.load(data) else {
+            DispatchQueue.main.async { self.hint = "That photo failed. Try again." }
+            return
+        }
+        let (ratio, style) = DispatchQueue.main.sync { (self.ratio, self.style) }
+        let image = Renderer.crop(whole, portraitAspect: ratio.value)
+        // Uncropped photos keep the camera's own file, byte for byte.
+        let isWhole = abs(image.extent.width - whole.extent.width) < 8 && abs(image.extent.height - whole.extent.height) < 8
+        let original = isWhole ? data : Renderer.encode(image, Edits())
+        let edits = Enhancer.best(for: image, style: style)
+        let thumb = Renderer.cgImage(Renderer.render(Renderer.thumbnail(image, longSide: 260), edits)).map { UIImage(cgImage: $0) }
+        DispatchQueue.main.async {
+            self.last = Shot(image: image, edits: edits)
+            self.thumbnail = thumb
+        }
+        try? thumb?.jpegData(compressionQuality: 0.8)?.write(to: Self.thumbnailURL)
+        guard let original, let enhanced = Renderer.encode(image, edits) else {
+            DispatchQueue.main.async { self.hint = "That photo couldn't be processed." }
+            return
+        }
+        Task { @MainActor in
+            do {
+                try await PhotoSaver.save([original, enhanced])
+                self.hint = "Saved the original and an enhanced copy"
+            } catch { self.hint = error.localizedDescription }
+        }
+    }
+}
+
+enum PhotoSaver {
+    struct NoAccess: LocalizedError {
+        var errorDescription: String? { "Not saved: allow Photos in Settings > Shotline." }
+    }
+
+    static func save(_ files: [Data]) async throws {
+        let access = await PHPhotoLibrary.requestAuthorization(for: .addOnly)
+        guard access == .authorized || access == .limited else { throw NoAccess() }
+        try await PHPhotoLibrary.shared().performChanges {
+            for data in files { PHAssetCreationRequest.forAsset().addResource(with: .photo, data: data, options: nil) }
+        }
     }
 }
 
 extension CameraModel: AVCapturePhotoCaptureDelegate {
     func photoOutput(_ output: AVCapturePhotoOutput, didFinishProcessingPhoto photo: AVCapturePhoto, error: Error?) {
-        let image = error == nil ? photo.fileDataRepresentation().flatMap(Renderer.load) : nil
-        DispatchQueue.main.async { self.finish(image) }
+        let data = error == nil ? photo.fileDataRepresentation() : nil
+        DispatchQueue.main.async {
+            self.isCapturing = false
+            self.photoQueue.async { self.process(data) }
+        }
     }
 }
 
@@ -356,13 +433,24 @@ extension CameraModel: AVCaptureVideoDataOutputSampleBufferDelegate {
             lastSourceSize = size
             DispatchQueue.main.async { self.sourceSize = size }
         }
-        if wantsSuggestion {
-            wantsSuggestion = false
-            if let r = Self.findSubject(in: frame) {
-                DispatchQueue.main.async { self.suggested(Geometry.flipped(r)) }
-            }
+        if let scan {
+            self.scan = nil
+            let result = BestShot.find(in: CIImage(cvPixelBuffer: frame), visible: scan.visible,
+                                       aspect: scan.aspect, zoomRoom: scan.zoomRoom)
+            // Tracking starts on this very frame, so movement during the search is caught up with.
+            if let result { startTracking(result.anchor) }
+            DispatchQueue.main.async { self.found(result) }
         }
         if let request = trackRequest { track(request, in: frame) }
+    }
+
+    private func startTracking(_ normalized: CGRect) {
+        let seed = Geometry.flipped(normalized).intersection(CGRect(x: 0, y: 0, width: 1, height: 1))
+        weakFrames = 0
+        trackHandler = VNSequenceRequestHandler()
+        let request = VNTrackObjectRequest(detectedObjectObservation: VNDetectedObjectObservation(boundingBox: seed))
+        request.trackingLevel = .accurate
+        trackRequest = request
     }
 
     private func track(_ request: VNTrackObjectRequest, in frame: CVPixelBuffer) {
@@ -380,20 +468,5 @@ extension CameraModel: AVCaptureVideoDataOutputSampleBufferDelegate {
                 if self.phase == .guiding { self.endFraming(hint: "Lost the subject. Tap ✦ to try again.") }
             }
         }
-    }
-
-    /// Animals first, then people, then whatever draws the eye.
-    private static func findSubject(in frame: CVPixelBuffer) -> CGRect? {
-        let animals = VNRecognizeAnimalsRequest()
-        let people = VNDetectHumanRectanglesRequest()
-        people.upperBodyOnly = false
-        let salient = VNGenerateAttentionBasedSaliencyImageRequest()
-        let handler = VNImageRequestHandler(cvPixelBuffer: frame)
-        for request in [animals, people, salient] as [VNRequest] { try? handler.perform([request]) }
-        let area = { (r: CGRect) in r.width * r.height }
-        let biggest = { (rects: [CGRect]) in rects.max { area($0) < area($1) } }
-        return biggest(animals.results?.map(\.boundingBox) ?? [])
-            ?? biggest(people.results?.map(\.boundingBox) ?? [])
-            ?? biggest(salient.results?.first?.salientObjects?.map(\.boundingBox) ?? [])
     }
 }

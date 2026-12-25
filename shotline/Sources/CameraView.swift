@@ -8,16 +8,14 @@ struct CameraView: View {
     @Environment(\.scenePhase) private var scenePhase
     @AppStorage("grid") private var grid = true
     @AppStorage("suggest") private var suggest = true
-    @State private var look = Look.original
     @State private var pose: String?
     @State private var picked: PhotosPickerItem?
-    @State private var thumbnail = UIImage(contentsOfFile: CameraView.thumbnailURL.path)
+    @State private var picking = false
     @State private var pinchStart: CGFloat?
     @State private var drag: Drag?
 
     private enum Drag { case resize(anchor: CGPoint), move(CGRect), draw(CGPoint) }
 
-    static let thumbnailURL = URL.cachesDirectory.appending(path: "last.jpg")
     private static let poses = ["figure.stand", "figure.wave", "figure.arms.open", "figure.walk", "figure.cooldown"]
 
     private var isFree: Bool { camera.phase == .idle || camera.phase == .framed }
@@ -35,29 +33,27 @@ struct CameraView: View {
             bottomBar
         }
         .background(.black)
-        .onAppear { camera.suggestsFrames = suggest; camera.start(); showDemo() }
-        .onChange(of: suggest) { camera.suggestsFrames = suggest }
+        .onAppear { camera.findsShots = suggest; camera.start(); showDemo() }
+        .onChange(of: suggest) { camera.findsShots = suggest }
         .onChange(of: scenePhase) {
-            if scenePhase == .active, camera.shot == nil { camera.start() }
+            if scenePhase == .active, camera.editing == nil { camera.start() }
             if scenePhase == .background { camera.stop() }
         }
-        .onChange(of: camera.shot?.id) { if camera.shot != nil { camera.stop() } }
+        .onChange(of: camera.editing?.id) { if camera.editing != nil { camera.stop() } }
         .onChange(of: picked) {
             guard let item = picked else { return }
             picked = nil
             Task {
                 if let data = try? await item.loadTransferable(type: Data.self), let image = Renderer.load(data) {
-                    camera.shot = Shot(image: image)
+                    camera.editing = Shot(image: image)
                 } else {
                     camera.hint = "Couldn't open that photo."
                 }
             }
         }
-        .fullScreenCover(item: $camera.shot, onDismiss: { camera.cancelFraming(); camera.start() }) { shot in
-            EditorView(image: shot.image, look: look) { saved in
-                thumbnail = saved
-                try? saved.jpegData(compressionQuality: 0.8)?.write(to: Self.thumbnailURL)
-            }
+        .photosPicker(isPresented: $picking, selection: $picked, matching: .images)
+        .fullScreenCover(item: $camera.editing, onDismiss: { camera.start() }) { shot in
+            EditorView(image: shot.image, edits: shot.edits)
         }
         .onCameraCaptureEvent { event in if event.phase == .ended { camera.shutter() } }
         .sensoryFeedback(trigger: camera.phase) { _, new in
@@ -69,13 +65,8 @@ struct CameraView: View {
         #if targetEnvironment(simulator)
         switch Demo.screen {
         case "guide":
-            DispatchQueue.main.asyncAfter(deadline: .now() + 1) {
-                camera.beginSizing()
-                camera.box = Geometry.box(around: CGRect(x: 125, y: 305, width: 25, height: 25),
-                                          aspect: camera.ratio.value, in: camera.previewSize)
-                camera.lock()
-            }
-        case .some: camera.shot = Shot(image: Demo.image)
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1) { camera.beginFraming() }
+        case .some: camera.editing = Shot(image: Demo.image, edits: Enhancer.best(for: Demo.image, style: .original))
         case nil: break
         }
         #endif
@@ -98,14 +89,17 @@ struct CameraView: View {
             }
             .accessibilityLabel("Flash")
             Menu {
-                Picker("Look for new photos", selection: $look) { ForEach(Look.allCases) { Text($0.rawValue).tag($0) } }
+                Picker("Enhanced copy", selection: $camera.style) {
+                    ForEach(Look.allCases) { Text($0 == .original ? "Auto" : $0.rawValue).tag($0) }
+                }
             } label: {
-                Image(systemName: "camera.aperture").foregroundStyle(look == .original ? .white : .accent)
+                Image(systemName: "camera.aperture").foregroundStyle(camera.style == .original ? .white : .accent)
             }
-            .accessibilityLabel("Look for new photos")
+            .accessibilityLabel("Enhanced copy style")
             Menu {
                 Toggle("Grid", isOn: $grid)
-                Toggle("Suggest a frame", isOn: $suggest)
+                Toggle("Find shots automatically", isOn: $suggest)
+                Button("Edit a photo", systemImage: "photo") { picking = true }
             } label: { Image(systemName: "ellipsis").frame(width: 28, height: 28) }
             .accessibilityLabel("More")
         }
@@ -141,16 +135,16 @@ struct CameraView: View {
 
     private var bottomBar: some View {
         HStack {
-            PhotosPicker(selection: $picked, matching: .images) {
+            Button { if let last = camera.last { camera.editing = last } else { picking = true } } label: {
                 Group {
-                    if let thumbnail { Image(uiImage: thumbnail).resizable().scaledToFill() }
+                    if let thumbnail = camera.thumbnail { Image(uiImage: thumbnail).resizable().scaledToFill() }
                     else { Image(systemName: "photo").foregroundStyle(.white) }
                 }
                 .frame(width: 48, height: 48)
                 .background(.white.opacity(0.12))
                 .clipShape(.rect(cornerRadius: 10))
             }
-            .accessibilityLabel("Edit a photo from your library")
+            .accessibilityLabel("Last photo")
             Spacer()
             Button { camera.shutter() } label: {
                 ZStack {
@@ -170,16 +164,16 @@ struct CameraView: View {
     }
 
     private var framingButton: some View {
-        let active = camera.phase == .sizing || camera.phase == .guiding
+        let active = !isFree
         let icon = active ? "xmark" : camera.phase == .framed ? "arrow.clockwise" : "sparkles"
-        return Button { active ? camera.cancelFraming() : camera.beginSizing() } label: {
+        return Button { active ? camera.cancelFraming() : camera.beginFraming() } label: {
             Image(systemName: icon)
                 .font(.title3.weight(.semibold))
                 .foregroundStyle(active ? .white : .accent)
                 .frame(width: 56, height: 56)
                 .background(active ? Color.white.opacity(0.12) : .accent.opacity(0.16), in: .circle)
         }
-        .accessibilityLabel(active ? "Cancel framing" : "Frame a subject")
+        .accessibilityLabel(active ? "Cancel" : "Find the best shot")
     }
 
     // MARK: Preview
@@ -194,6 +188,8 @@ struct CameraView: View {
                     Image(systemName: pose).resizable().scaledToFit().foregroundStyle(.white.opacity(0.35)).padding(50)
                 }
             }
+            .overlay { Color.black.opacity(camera.isCapturing ? 0.6 : 0).allowsHitTesting(false) }
+            .overlay { if camera.phase == .scanning { ProgressView().controlSize(.large).tint(.accent) } }
             .overlay { FramingOverlay(phase: camera.phase, box: camera.box) }
             .overlay {
                 if let n = camera.countdown {
@@ -273,6 +269,8 @@ struct CameraView: View {
     private var framingDrag: some Gesture {
         DragGesture(minimumDistance: 0)
             .onChanged { v in
+                let moved = hypot(v.translation.width, v.translation.height) > 8
+                if camera.phase == .guiding, moved { camera.beginSizing() }
                 guard camera.phase == .sizing else { return }
                 let start = v.startLocation, size = camera.previewSize
                 if drag == nil {
@@ -284,7 +282,7 @@ struct CameraView: View {
                         drag = .draw(start)
                     }
                 }
-                guard hypot(v.translation.width, v.translation.height) > 8 else { return }
+                guard moved else { return }
                 switch drag {
                 case .resize(let anchor), .draw(let anchor):
                     camera.box = Geometry.box(anchor: anchor, to: v.location, aspect: camera.ratio.value, in: size)
@@ -296,7 +294,6 @@ struct CameraView: View {
                 defer { drag = nil }
                 let tapped = hypot(v.translation.width, v.translation.height) <= 8
                 if camera.phase == .sizing {
-                    // A tap on empty space is not a frame; a tap on the suggested one accepts it.
                     if tapped, case .draw = drag { return }
                     if drag != nil { camera.lock() }
                 } else if tapped, isFree {

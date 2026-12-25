@@ -31,6 +31,7 @@ enum Border: String, CaseIterable, Identifiable {
 struct Edits: Equatable {
     var look = Look.original
     var strength = 1.0
+    var auto = 0.0
     var exposure = 0.0, contrast = 0.0, highlights = 0.0, shadows = 0.0
     var saturation = 0.0, warmth = 0.0, sharpness = 0.0
     var grain = 0.0, vignette = 0.0, glow = 0.0, fade = 0.0, leak = 0.0
@@ -47,6 +48,14 @@ enum Renderer {
         let short = min(extent.width, extent.height)
         var image = source
 
+        if e.auto > 0 {
+            var better = image
+            for f in image.autoAdjustmentFilters(options: [.enhance: true, .redEye: false, .crop: false, .level: false]) {
+                f.setValue(better, forKey: kCIInputImageKey)
+                better = f.outputImage ?? better
+            }
+            image = mix(better.cropped(to: extent), over: image, amount: e.auto)
+        }
         if e.exposure != 0 {
             let f = CIFilter.exposureAdjust()
             f.inputImage = image; f.ev = Float(e.exposure * 2)

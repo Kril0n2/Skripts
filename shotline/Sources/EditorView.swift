@@ -1,9 +1,7 @@
-import Photos
 import SwiftUI
 
 struct EditorView: View {
     let image: CIImage
-    let onSaved: (UIImage) -> Void
 
     private enum Tab: String, CaseIterable { case looks = "Looks", adjust = "Adjust", effects = "Effects", frames = "Frames" }
     private struct Control: Identifiable {
@@ -11,6 +9,7 @@ struct EditorView: View {
     }
 
     private static let adjustments: [Control] = [
+        .init(id: "Auto", icon: "wand.and.stars", path: \.auto, range: 0...1),
         .init(id: "Exposure", icon: "plusminus.circle", path: \.exposure, range: -1...1),
         .init(id: "Contrast", icon: "circle.lefthalf.filled", path: \.contrast, range: -1...1),
         .init(id: "Highlights", icon: "sun.max", path: \.highlights, range: -1...0),
@@ -28,29 +27,26 @@ struct EditorView: View {
     ]
 
     @Environment(\.dismiss) private var dismiss
-    @AppStorage("border") private var lastBorder = Border.white
     @State private var tab = Tab.looks
     @State private var edits: Edits
     @State private var history: [Edits]
     @State private var step = 0
     @State private var small: CIImage?
     @State private var shown: CGImage?
+    @State private var before: CGImage?
+    @GestureState private var comparing = false
     @State private var thumbs: [Look: CGImage] = [:]
-    @State private var adjusting = "Exposure"
+    @State private var adjusting = "Auto"
     @State private var effect = "Grain"
     @State private var saving = false
-    @State private var confirmDelete = false
+    @State private var confirmClose = false
     @State private var problem: String?
 
-    init(image: CIImage, look: Look, onSaved: @escaping (UIImage) -> Void) {
+    init(image: CIImage, edits start: Edits) {
         self.image = image
-        self.onSaved = onSaved
-        var start = Edits()
-        start.look = look
-        start.border = UserDefaults.standard.string(forKey: "border").flatMap(Border.init) ?? .white
         #if targetEnvironment(simulator)
-        if Demo.screen == "adjust" { _tab = State(initialValue: .adjust); start.look = .honey; start.border = .polaroid }
-        if Demo.screen == "effects" { _tab = State(initialValue: .effects); start.grain = 0.8; start.vignette = 0.8; start.leak = 0.8 }
+        if Demo.screen == "adjust" { _tab = State(initialValue: .adjust) }
+        if Demo.screen == "effects" { _tab = State(initialValue: .effects) }
         #endif
         _edits = State(initialValue: start)
         _history = State(initialValue: [start])
@@ -59,9 +55,16 @@ struct EditorView: View {
     var body: some View {
         VStack(spacing: 16) {
             Group {
-                if let shown { Image(decorative: shown, scale: 1).resizable().scaledToFit() } else { ProgressView() }
+                if let shown = comparing ? before : shown { Image(decorative: shown, scale: 1).resizable().scaledToFit() } else { ProgressView() }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .overlay(alignment: .bottom) {
+                Text(comparing ? "Original" : "Hold to see the original")
+                    .font(.caption2.weight(.medium)).padding(.horizontal, 10).padding(.vertical, 5)
+                    .background(.black.opacity(0.55), in: .capsule).padding(8)
+            }
+            .contentShape(.rect)
+            .gesture(DragGesture(minimumDistance: 0).updating($comparing) { _, on, _ in on = true })
             .padding(.horizontal, 16)
             tabs
             panel.frame(height: 150)
@@ -71,9 +74,9 @@ struct EditorView: View {
         .background(.black)
         .task(id: edits) { await refresh() }
         .task { await makeThumbs() }
-        .confirmationDialog("Delete this photo?", isPresented: $confirmDelete, titleVisibility: .visible) {
-            Button("Delete", role: .destructive) { dismiss() }
-        } message: { Text("It hasn't been saved. Photos already in your library aren't touched.") }
+        .confirmationDialog("Discard your changes?", isPresented: $confirmClose, titleVisibility: .visible) {
+            Button("Discard", role: .destructive) { dismiss() }
+        }
         .alert("Couldn't save", isPresented: .init(get: { problem != nil }, set: { if !$0 { problem = nil } })) {
             Button("OK") {}
         } message: { Text(problem ?? "") }
@@ -131,7 +134,7 @@ struct EditorView: View {
             strip {
                 ForEach(Border.allCases) { border in
                     tile(border.rawValue, isOn: edits.border == border) {
-                        edits.border = border; lastBorder = border; commit()
+                        edits.border = border; commit()
                     } content: { swatch(border) }
                 }
             }
@@ -203,7 +206,7 @@ struct EditorView: View {
 
     private var bottomBar: some View {
         HStack {
-            Button("Delete") { confirmDelete = true }
+            Button("Close") { if step > 0 { confirmClose = true } else { dismiss() } }
                 .padding(.horizontal, 24).frame(height: 46)
                 .background(.white.opacity(0.12), in: .capsule)
             Spacer()
@@ -236,12 +239,12 @@ struct EditorView: View {
     private func go(_ by: Int) {
         step += by
         edits = history[step]
-        lastBorder = edits.border
     }
 
     private func refresh() async {
         let source = image, edits = edits
         if small == nil { small = await Task.detached { Renderer.thumbnail(source, longSide: 1400) }.value }
+        if before == nil { before = small.flatMap(Renderer.cgImage) }
         guard let small, !Task.isCancelled else { return }
         let result = await Task.detached(priority: .userInitiated) { Renderer.cgImage(Renderer.render(small, edits)) }.value
         if !Task.isCancelled { shown = result }
@@ -258,23 +261,13 @@ struct EditorView: View {
     private func save() async {
         saving = true
         defer { saving = false }
-        let access = await PHPhotoLibrary.requestAuthorization(for: .addOnly)
-        guard access == .authorized || access == .limited else {
-            problem = "Photos access is off. Turn it on in Settings > Shotline > Photos."
-            return
-        }
         let source = image, edits = edits
         guard let data = await Task.detached(operation: { Renderer.encode(source, edits) }).value else {
             problem = "The photo couldn't be processed."
             return
         }
         do {
-            try await PHPhotoLibrary.shared().performChanges {
-                PHAssetCreationRequest.forAsset().addResource(with: .photo, data: data, options: nil)
-            }
-            if let full = UIImage(data: data), let thumb = await full.byPreparingThumbnail(ofSize: CGSize(width: 200, height: 200 * full.size.height / full.size.width)) {
-                onSaved(thumb)
-            }
+            try await PhotoSaver.save([data])
             dismiss()
         } catch { problem = error.localizedDescription }
     }
