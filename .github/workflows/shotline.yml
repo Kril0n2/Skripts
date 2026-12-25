@@ -37,6 +37,7 @@ jobs:
           xcodebuild -project Shotline.xcodeproj -scheme Shotline -destination "id=$SIM" -derivedDataPath build-sim \
             CODE_SIGNING_ALLOWED=NO test | grep -E 'error:|Test Case|Executed|TEST'
       - name: Screenshots
+        if: success() || failure()
         run: |
           xcrun simctl bootstatus "$SIM" -b
           xcrun simctl install "$SIM" build-sim/Build/Products/Debug-iphonesimulator/Shotline.app

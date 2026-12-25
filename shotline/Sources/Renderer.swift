@@ -111,8 +111,9 @@ enum Renderer {
             let noise = CIFilter.colorMatrix()
             noise.inputImage = CIFilter.randomGenerator().outputImage!
                 .transformed(by: CGAffineTransform(scaleX: scale, y: scale))
-            let red = CIVector(x: 1, y: 0, z: 0, w: 0)
-            noise.rVector = red; noise.gVector = red; noise.bVector = red
+            // Alpha is the only evenly spread channel: colour gets divided by it, which skews bright.
+            let even = CIVector(x: 0, y: 0, z: 0, w: 1)
+            noise.rVector = even; noise.gVector = even; noise.bVector = even
             noise.aVector = CIVector(x: 0, y: 0, z: 0, w: 0)
             noise.biasVector = CIVector(x: 0, y: 0, z: 0, w: 1)
             let blend = CIFilter.softLightBlendMode()

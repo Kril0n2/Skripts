@@ -71,7 +71,7 @@ final class ShotlineTests: XCTestCase {
         XCTAssertLessThan(average(Renderer.render(gray, Edits(vignette: 1)))[0], base[0])
         XCTAssertGreaterThan(average(Renderer.render(gray, Edits(leak: 1)))[0], base[0])
         // Grain adds texture without a big brightness shift.
-        XCTAssertEqual(average(Renderer.render(gray, Edits(grain: 1)))[0], base[0], accuracy: 25)
+        XCTAssertEqual(average(Renderer.render(gray, Edits(grain: 1)))[0], base[0], accuracy: 10)
     }
 
     func testLooksKeepSizeOpacityAndBrightness() {
