@@ -69,7 +69,9 @@ enum BestShot {
 
         // 3. Offer runners-up only when they are different and nearly as good.
         let sorted = finalists.sorted { $0.score > $1.score }
-        return different(sorted, overlap: 0.35, limit: 3).filter { $0.score > sorted[0].score - 0.3 }.map { shot in
+        let worthShowing = different(sorted, overlap: 0.35, limit: 3).enumerated()
+            .filter { $0.offset == 0 || $0.element.score > max(sorted[0].score - 0.3, 0.5) }.map(\.element)
+        return worthShowing.map { shot in
             let inside = found.filter { shot.crop.contains($0.rect) }.max { $0.weight < $1.weight }?.rect
             let anchor = inside ?? shot.crop.insetBy(dx: shot.crop.width * 0.2, dy: shot.crop.height * 0.2)
             return Result(crop: scaled(shot.crop, by: unit), anchor: scaled(anchor, by: unit), score: shot.score)
