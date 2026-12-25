@@ -190,7 +190,8 @@ struct CameraView: View {
             }
             .overlay { Color.black.opacity(camera.isCapturing ? 0.6 : 0).allowsHitTesting(false) }
             .overlay { if camera.phase == .scanning { ProgressView().controlSize(.large).tint(.accent) } }
-            .overlay { FramingOverlay(phase: camera.phase, box: camera.box) }
+            .overlay { FramingOverlay(phase: camera.phase, box: camera.box,
+                                      shot: camera.shots.indices.contains(camera.shotIndex) ? camera.shots[camera.shotIndex] : nil) }
             .overlay {
                 if let n = camera.countdown {
                     Text("\(n)").font(.system(size: 110, weight: .bold)).foregroundStyle(.white).shadow(radius: 8)
@@ -331,6 +332,15 @@ private struct Grid3: Shape {
 private struct FramingOverlay: View {
     let phase: CameraModel.Phase
     let box: CGRect?
+    let shot: BestShot.Result?
+
+    /// Under the box; above or inside it when there's no room, clear of the "Shot 1 of 3" button.
+    private func captionY(_ box: CGRect, in height: CGFloat) -> CGFloat {
+        let lowest = height - 88
+        if box.maxY + 28 <= lowest { return box.maxY + 28 }
+        if box.minY >= 56 { return box.minY - 28 }
+        return min(box.maxY - 28, lowest)
+    }
 
     var body: some View {
         GeometryReader { geo in
@@ -347,6 +357,17 @@ private struct FramingOverlay: View {
                     .stroke(.accent, lineWidth: 3)
                     .frame(width: box.width, height: box.height)
                     .position(x: box.midX, y: box.midY)
+                if phase == .guiding, let shot {
+                    VStack(spacing: 1) {
+                        Text(shot.sees).font(.footnote.bold()).foregroundStyle(.accent)
+                        Text(shot.why).font(.caption2.weight(.medium)).foregroundStyle(.white)
+                    }
+                    .lineLimit(1)
+                    .padding(.horizontal, 12).padding(.vertical, 6)
+                    .background(.black.opacity(0.6), in: .rect(cornerRadius: 10))
+                    .fixedSize()
+                    .position(x: min(max(box.midX, 125), geo.size.width - 125), y: captionY(box, in: geo.size.height))
+                }
                 if phase == .sizing {
                     Circle().fill(.accent).stroke(.black, lineWidth: 2).frame(width: 16, height: 16)
                         .position(x: box.maxX, y: box.maxY)

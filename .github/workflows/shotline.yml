@@ -75,7 +75,7 @@ jobs:
           for s in camera guide editor adjust effects; do
             args=(); [ $s = camera ] || args=(-demo $s)
             xcrun simctl launch --terminate-running-process "$SIM" com.personal.Shotline "${args[@]}"
-            sleep 8
+            case $s in camera) sleep 8;; guide) sleep 14;; *) sleep 30;; esac
             xcrun simctl io "$SIM" screenshot shots/$s.png
           done
       - uses: actions/upload-artifact@v4

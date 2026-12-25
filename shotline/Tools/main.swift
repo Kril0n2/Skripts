@@ -1,6 +1,7 @@
 // Runs the shot finder and enhancer on real photos on a Mac: the iOS simulator's Vision models return placeholders.
 import CoreImage
 import Foundation
+import Vision
 
 for path in CommandLine.arguments.dropFirst() {
     let url = URL(filePath: path), name = url.lastPathComponent
@@ -13,6 +14,11 @@ for path in CommandLine.arguments.dropFirst() {
         let c = r.crop, a = r.anchor
         print("BESTSHOT \(name) \(c.minX) \(c.minY) \(c.width) \(c.height) anchor \(a.minX) \(a.minY) \(a.width) \(a.height) #\(i + 1) score \(r.score)")
     }
+    for (i, r) in shots.enumerated() { print("BESTSHOT  \(name) caption \(i + 1): \(r.sees) | \(r.why)") }
+    let classify = VNClassifyImageRequest()
+    try? VNImageRequestHandler(ciImage: image).perform([classify])
+    let labels = (classify.results ?? []).filter { $0.confidence > 0.3 }.prefix(14).map { "\($0.identifier) \(String(format: "%.2f", $0.confidence))" }
+    print("BESTSHOT  \(name) labels \(labels.joined(separator: ", "))")
     print("BESTSHOT  \(name) took \(took)")
     // Known slide: the same picture cropped 40 px right and 24 px down, so content moves left and up.
     let e = image.extent, w = e.width - 100, h = e.height - 100

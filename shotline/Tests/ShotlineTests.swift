@@ -123,6 +123,15 @@ final class ShotlineTests: XCTestCase {
         XCTAssertGreaterThan(both, BestShot.composition(CGRect(x: -50, y: 200, width: 520, height: 693), subjects: two, area: area))
     }
 
+    func testReasonsMatchTheFraming() {
+        let crop = CGRect(x: 100, y: 100, width: 300, height: 400)
+        let middle = CGRect(x: 175, y: 200, width: 150, height: 200), small = CGRect(x: 180, y: 300, width: 40, height: 50)
+        XCTAssertEqual(BestShot.reasons(crop: crop, subject: middle, faces: 0, clipped: false), "Centered · fills the frame")
+        XCTAssertEqual(BestShot.reasons(crop: crop, subject: small, faces: 0, clipped: false), "On the thirds line · room to breathe")
+        XCTAssertEqual(BestShot.reasons(crop: crop, subject: middle, faces: 2, clipped: false), "Everyone's in frame · centered")
+        XCTAssertEqual(BestShot.reasons(crop: crop, subject: nil, faces: 0, clipped: true), "Top photo score")
+    }
+
     func testFindReturnsAUsableShot() throws {
         let start = Date()
         let all = BestShot.find(in: Demo.image, visible: CGRect(x: 0, y: 0, width: 1, height: 1), aspect: 0.75, zoomRoom: 20)

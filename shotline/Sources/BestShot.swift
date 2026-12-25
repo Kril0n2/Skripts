@@ -11,9 +11,14 @@ enum BestShot {
         var crop: CGRect
         var anchor: CGRect   // the part worth tracking
         var score = 0.0
+        var sees = ""        // "Dog"
+        var why = ""         // "Centered · fills the frame"
 
         func moved(by d: CGSize) -> Result {
-            Result(crop: crop.offsetBy(dx: d.width, dy: d.height), anchor: anchor.offsetBy(dx: d.width, dy: d.height), score: score)
+            var r = self
+            r.crop = crop.offsetBy(dx: d.width, dy: d.height)
+            r.anchor = anchor.offsetBy(dx: d.width, dy: d.height)
+            return r
         }
     }
 
@@ -72,11 +77,57 @@ enum BestShot {
         let worthShowing = different(sorted, overlap: 0.35, limit: 3).enumerated()
             .filter { $0.offset == 0 || $0.element.score > max(sorted[0].score - 0.3, 0.5) }.map(\.element)
         return worthShowing.map { shot in
-            let inside = found.filter { shot.crop.contains($0.rect) }.max { $0.weight < $1.weight }?.rect
+            let whole = found.filter { shot.crop.contains($0.rect) }
+            let inside = whole.max { $0.weight < $1.weight }?.rect
+            let faces = whole.filter { $0.weight >= faceWeight }.count
             let anchor = inside ?? shot.crop.insetBy(dx: shot.crop.width * 0.2, dy: shot.crop.height * 0.2)
-            return Result(crop: scaled(shot.crop, by: unit), anchor: scaled(anchor, by: unit), score: shot.score)
+            return Result(crop: scaled(shot.crop, by: unit), anchor: scaled(anchor, by: unit), score: shot.score,
+                          sees: name(of: cut(shot.crop, from: image), faces: faces),
+                          why: reasons(crop: shot.crop, subject: inside, faces: faces, clipped: found.contains { isClipped($0.rect, by: shot.crop) }))
         }
     }
+
+    static func isClipped(_ r: CGRect, by crop: CGRect) -> Bool {
+        let i = crop.intersection(r)
+        guard !i.isNull else { return false }
+        let inside = i.width * i.height / (r.width * r.height)
+        return inside > 0.05 && inside < 0.99
+    }
+
+    /// The two most telling things measured about the framing, in plain words.
+    static func reasons(crop: CGRect, subject: CGRect?, faces: Int, clipped: Bool) -> String {
+        var out: [String] = []
+        if faces > 1 { out.append("everyone's in frame") }
+        if let s = subject {
+            let x = (s.midX - crop.minX) / crop.width
+            let fill = max(s.width / crop.width, s.height / crop.height)
+            if abs(x - 0.5) < 0.07 { out.append("centered") }
+            else if min(abs(x - 1 / 3), abs(x - 2 / 3)) < 0.07 { out.append("on the thirds line") }
+            if fill > 0.45 { out.append("fills the frame") } else if fill < 0.3 { out.append("room to breathe") }
+        }
+        if !clipped { out.append(subject == nil ? "clean, simple scene" : "nothing cut off") }
+        if out.isEmpty { out.append("top photo score") }
+        let text = out.prefix(2).joined(separator: " · ")
+        return text.prefix(1).uppercased() + text.dropFirst()
+    }
+
+    /// What Apple's classifier calls the picture, skipping words too vague to be useful.
+    static func name(of image: CIImage, faces: Int) -> String {
+        if faces > 0 { return faces == 1 ? "Person" : "\(faces) people" }
+        let request = VNClassifyImageRequest()
+        try? VNImageRequestHandler(ciImage: Renderer.thumbnail(image, longSide: 512)).perform([request])
+        let labels = (request.results ?? []).filter { $0.confidence > 0.35 && !vague.contains($0.identifier) }
+        guard let top = labels.max(by: { $0.confidence < $1.confidence }) else { return "Best view" }
+        let words = top.identifier.replacingOccurrences(of: "_", with: " ")
+        return words.prefix(1).uppercased() + words.dropFirst()
+    }
+
+    private static let vague: Set<String> = [
+        "animal", "mammal", "canine", "feline", "ungulates", "outdoor", "structure", "material", "people", "adult", "clothing",
+        "plant", "land", "wood_processed", "wood_natural", "textile", "conveyance", "vehicle", "machine", "raptor", "liquid", "food",
+        "consumer_electronics", "container", "furniture", "tool", "art", "interior_room", "blue_sky", "cloudy", "daytime", "document",
+        "printed_page", "foliage", "sports_equipment", "recreation",
+    ]
 
     struct Scored { var crop: CGRect; var score: Double }
 
