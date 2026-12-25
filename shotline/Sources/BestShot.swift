@@ -69,7 +69,7 @@ enum BestShot {
 
         // 3. Offer runners-up only when they are different and nearly as good.
         let sorted = finalists.sorted { $0.score > $1.score }
-        return different(sorted, overlap: 0.35, limit: 3).filter { $0.score > sorted[0].score - 0.45 }.map { shot in
+        return different(sorted, overlap: 0.35, limit: 3).filter { $0.score > sorted[0].score - 0.3 }.map { shot in
             let inside = found.filter { shot.crop.contains($0.rect) }.max { $0.weight < $1.weight }?.rect
             let anchor = inside ?? shot.crop.insetBy(dx: shot.crop.width * 0.2, dy: shot.crop.height * 0.2)
             return Result(crop: scaled(shot.crop, by: unit), anchor: scaled(anchor, by: unit), score: shot.score)
@@ -134,23 +134,26 @@ enum BestShot {
     /// A photo is about one thing: rewards the best whole, well-sized subject, with a little extra for company.
     /// Punishes cutting subjects off, framing that barely changes anything, and crops too small to look sharp.
     static func composition(_ crop: CGRect, subjects: [Subject], area: CGRect) -> Double {
-        var whole: [Double] = [], cuts: [Double] = [], cutFaces = 0.0, faces = 0.0
+        var whole: [Double] = [], cuts: [(cost: Double, weight: Double)] = [], cutFaces = 0.0, faces = 0.0
+        var main = 0.0, mainWeight = 0.0
         for s in subjects {
             let overlap = crop.intersection(s.rect)
             let inside = overlap.isNull ? 0 : Double(overlap.width * overlap.height / (s.rect.width * s.rect.height))
             if inside > 0.99 {
                 let fill = Double(max(s.rect.width / crop.width, s.rect.height / crop.height))
-                whole.append(s.weight * (1 - min(abs(fill - 0.6) / 0.6, 1)))
+                let value = s.weight * (1 - min(abs(fill - 0.6) / 0.6, 1))
+                whole.append(value)
+                if value > main { main = value; mainWeight = s.weight }
                 if s.weight >= faceWeight { faces += 1 }
             } else {
                 let cost = s.weight * min(1, inside * 2, (1 - inside) * 4)
-                if s.weight >= faceWeight { cutFaces += cost } else { cuts.append(cost) }
+                if s.weight >= faceWeight { cutFaces += cost } else { cuts.append((cost, s.weight)) }
             }
         }
-        let main = whole.max() ?? 0
         let company = whole.reduce(0, +) - main
-        // With a whole subject in the shot, a clipped neighbour is only background.
-        let cutCost = cuts.reduce(0, +) * (main > 0.08 ? 0.45 : 1.5)
+        // With a whole subject in the shot, a clipped neighbour is only background, unless it matters more.
+        var cutCost = 0.0
+        for c in cuts { cutCost += c.cost * (main > 0.08 && c.weight <= mainWeight ? 0.45 : 1.5) }
         let share = Double(crop.width / min(area.width, area.height * crop.width / crop.height))
         var score = 1.5 * main + 0.15 * company
         score += 0.12 * min(max(faces - 1, 0), 3)
