@@ -91,17 +91,20 @@ enum BestShot {
         for r in [animals, faces, people, salient, eye] as [VNRequest] { try? handler.perform([r]) }
 
         func top(_ rects: [CGRect]?, _ count: Int, _ weight: Double) -> [Subject] {
-            (rects ?? []).map(Geometry.flipped).filter { $0.width * $0.height < 0.5 && $0.width > 0.01 }
-                .sorted { $0.width * $0.height > $1.width * $1.height }.prefix(count)
-                .map { Subject(rect: $0, weight: weight) }
+            let area = { (r: CGRect) -> CGFloat in r.width * r.height }
+            let usable: [CGRect] = (rects ?? []).map { Geometry.flipped($0) }.filter { area($0) < 0.5 && $0.width > 0.01 }
+            let largest: [CGRect] = usable.sorted { area($0) > area($1) }
+            return largest.prefix(count).map { Subject(rect: $0, weight: weight) }
         }
         let heads = top(faces.results?.map(\.boundingBox), 2, 0.4).map {
             Subject(rect: $0.rect.insetBy(dx: -$0.rect.width * 0.4, dy: -$0.rect.height * 0.4), weight: $0.weight)
         }
-        return top(animals.results?.map(\.boundingBox), 2, 0.4) + heads
-            + top(people.results?.map(\.boundingBox), 2, 0.3)
-            + top(salient.results?.first?.salientObjects?.map(\.boundingBox), 2, 0.2)
-            + top(eye.results?.first?.salientObjects?.map(\.boundingBox), 1, 0.15)
+        var all = top(animals.results?.map(\.boundingBox), 2, 0.4)
+        all += heads
+        all += top(people.results?.map(\.boundingBox), 2, 0.3)
+        all += top(salient.results?.first?.salientObjects?.map(\.boundingBox), 2, 0.2)
+        all += top(eye.results?.first?.salientObjects?.map(\.boundingBox), 1, 0.15)
+        return all
     }
 
     private static func scaled(_ r: CGRect, by s: CGSize) -> CGRect {
