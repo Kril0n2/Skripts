@@ -21,12 +21,14 @@ jobs:
       - name: Try the shot finder on real photos
         run: |
           mkdir photos
-          for n in horses giraffe dog eagle person; do
+          for n in kite horses giraffe dog eagle person; do
             curl -fsSL --retry 3 -o photos/$n.jpg https://raw.githubusercontent.com/pjreddie/darknet/master/data/$n.jpg
           done
+          curl -fsSL --retry 3 -o photos/bus.jpg https://raw.githubusercontent.com/ultralytics/ultralytics/main/ultralytics/assets/bus.jpg
           swiftc -O -swift-version 5 -target arm64-apple-macosx15.0 Sources/{Geometry,Renderer,BestShot}.swift Tools/main.swift -o judge
           ./judge photos/*.jpg
   build:
+    if: ${{ !contains(github.event.head_commit.message, '[judge only]') }}
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false

@@ -11,19 +11,30 @@ enum BestShot {
     static func find(in image: CIImage, visible: CGRect, aspect: CGFloat, zoomRoom: CGFloat, budget: TimeInterval = 1.2) -> Result? {
         let size = image.extent.size
         let area = scaled(visible.intersection(CGRect(x: 0, y: 0, width: 1, height: 1)), by: size)
-        let found = subjects(in: image).map { Subject(rect: scaled($0.rect, by: size), weight: $0.weight) }
+        let scene = look(at: image)
+        let found = scene.subjects.map { Subject(rect: scaled($0.rect, by: size), weight: $0.weight) }
             .filter { area.intersection($0.rect).width > 0 }
+        let unit = CGSize(width: 1 / size.width, height: 1 / size.height)
+
+        // Rank everything by the cheap rules, then let the slow model judge only the leaders.
+        let minWidth = area.width / max(zoomRoom, 1.2)
+        let ranked = candidates(subjects: found.map(\.rect), in: area, aspect: aspect, minWidth: minWidth)
+            .map { crop -> (crop: CGRect, score: Double) in
+                let drawn = scene.attention.share(in: scaled(crop, by: unit))
+                let share = Double(crop.width * crop.height / (area.width * area.height))
+                return (crop, composition(crop, subjects: found, area: area) + 0.5 * (drawn - 0.5 * share))
+            }
+            .sorted { $0.score > $1.score }
         let start = Date()
         var best: (crop: CGRect, score: Double)?
-        for crop in candidates(subjects: found.map(\.rect), in: area, aspect: aspect, minWidth: area.width / max(zoomRoom, 1.2)) {
+        for c in ranked.prefix(14) {
             if best != nil, Date().timeIntervalSince(start) > budget { break }
-            let total = appeal(of: cut(crop, from: image)) + composition(crop, subjects: found, area: area)
-            if total > best?.score ?? -.infinity { best = (crop, total) }
+            let total = c.score + 0.5 * appeal(of: cut(c.crop, from: image))
+            if total > best?.score ?? -.infinity { best = (c.crop, total) }
         }
         guard let crop = best?.crop else { return nil }
         let inside = found.filter { crop.contains($0.rect) }.max { $0.weight < $1.weight }?.rect
         let anchor = inside ?? crop.insetBy(dx: crop.width * 0.2, dy: crop.height * 0.2)
-        let unit = CGSize(width: 1 / size.width, height: 1 / size.height)
         return Result(crop: scaled(crop, by: unit), anchor: scaled(anchor, by: unit))
     }
 
@@ -32,13 +43,15 @@ enum BestShot {
         var out: [CGRect] = []
         let widest = min(area.width, area.height * aspect)
         func add(width: CGFloat, center: CGPoint) {
-            let w = min(max(width, minWidth), widest * 0.62), h = w / aspect
+            let w = min(max(width, minWidth), widest * 0.92), h = w / aspect
             let r = CGRect(x: min(max(center.x - w / 2, area.minX), area.maxX - w),
                            y: min(max(center.y - h / 2, area.minY), area.maxY - h), width: w, height: h)
             let isNew = !out.contains { abs($0.midX - r.midX) + abs($0.midY - r.midY) + abs($0.width - r.width) < r.width * 0.08 }
             if isNew { out.append(r) }
         }
-        for s in subjects {
+        // A group can be a better picture than any one of its members.
+        let group = subjects.count > 1 ? [subjects.dropFirst().reduce(subjects[0]) { $0.union($1) }] : []
+        for s in subjects + group {
             for fill in [0.55, 0.75, 0.35] as [CGFloat] {
                 let w = max(s.width, s.height * aspect) / fill, h = w / aspect
                 for (x, y) in [(0.5, 0.5), (1 / 3, 0.5), (2 / 3, 0.5), (0.5, 0.6), (1 / 3, 0.6), (2 / 3, 0.6)] as [(CGFloat, CGFloat)] {
@@ -65,10 +78,11 @@ enum BestShot {
             if inside > 0.99 {
                 let fill = Double(max(s.rect.width / crop.width, s.rect.height / crop.height))
                 score += s.weight * (1 - min(abs(fill - 0.55) / 0.55, 1))
-            } else if inside > 0.02 {
-                score -= s.weight * (1 - inside)
+            } else {
+                score -= 1.5 * s.weight * min(1, inside * 2, (1 - inside) * 4)
             }
         }
+        score -= 0.3 * max(0, Double(crop.width / min(area.width, area.height * crop.width / crop.height)) - 0.7)
         return score - 0.12 * max(0, log2(Double(area.width / crop.width) / 8))
     }
 
@@ -80,7 +94,7 @@ enum BestShot {
         return Double(request.results?.first?.overallScore ?? 0)
     }
 
-    static func subjects(in image: CIImage) -> [Subject] {
+    static func look(at image: CIImage) -> (subjects: [Subject], attention: Attention) {
         let animals = VNRecognizeAnimalsRequest()
         let faces = VNDetectFaceRectanglesRequest()
         let people = VNDetectHumanRectanglesRequest()
@@ -106,7 +120,52 @@ enum BestShot {
         all += top(people.results?.map(\.boundingBox), 2, 0.3)
         all += top(salient.results?.first?.salientObjects?.map(\.boundingBox), 2, 0.2)
         all += top(eye.results?.first?.salientObjects?.map(\.boundingBox), 1, 0.15)
-        return all
+        return (distinct(all), Attention(eye.results?.first?.pixelBuffer))
+    }
+
+    /// Several detectors often report the same thing: keep it once, at its highest weight.
+    static func distinct(_ all: [Subject]) -> [Subject] {
+        var kept: [Subject] = []
+        for s in all.sorted(by: { $0.weight > $1.weight }) {
+            let isRepeat = kept.contains { k in
+                let i = k.rect.intersection(s.rect)
+                guard !i.isNull else { return false }
+                let shared = i.width * i.height
+                return shared / (k.rect.width * k.rect.height + s.rect.width * s.rect.height - shared) > 0.45
+            }
+            if !isRepeat { kept.append(s) }
+        }
+        return kept
+    }
+
+    /// Vision's map of where people look first.
+    struct Attention {
+        var values: [Float] = [], width = 0, height = 0
+
+        init(_ map: CVPixelBuffer?) {
+            guard let map, CVPixelBufferGetPixelFormatType(map) == kCVPixelFormatType_OneComponent32Float else { return }
+            CVPixelBufferLockBaseAddress(map, .readOnly)
+            defer { CVPixelBufferUnlockBaseAddress(map, .readOnly) }
+            guard let base = CVPixelBufferGetBaseAddress(map) else { return }
+            width = CVPixelBufferGetWidth(map); height = CVPixelBufferGetHeight(map)
+            for y in 0..<height {
+                let row = (base + y * CVPixelBufferGetBytesPerRow(map)).assumingMemoryBound(to: Float.self)
+                for x in 0..<width { values.append(max(row[x], 0)) }
+            }
+        }
+
+        /// How much of the attention falls inside a normalized, top-left rect.
+        func share(in r: CGRect) -> Double {
+            let total = values.reduce(0, +)
+            guard total > 0 else { return 0 }
+            var inside: Float = 0
+            for y in 0..<height {
+                for x in 0..<width where r.contains(CGPoint(x: (CGFloat(x) + 0.5) / CGFloat(width), y: (CGFloat(y) + 0.5) / CGFloat(height))) {
+                    inside += values[y * width + x]
+                }
+            }
+            return Double(inside / total)
+        }
     }
 
     /// Bounding boxes of the numbered subjects in a cut-out mask, in Vision coordinates.
