@@ -7,13 +7,21 @@ permissions:
   contents: read
 jobs:
   build:
-    runs-on: macos-26
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-26, macos-15]   # GitHub sometimes has no free machine of one kind
     timeout-minutes: 40
     defaults:
       run:
         working-directory: shotline
     steps:
       - uses: actions/checkout@v4
+      - name: Use the newest Xcode 26 if there is one
+        run: |
+          X=$(ls -d /Applications/Xcode_26*.app 2>/dev/null | grep -vi beta | sort -V | tail -1)
+          [ -z "$X" ] || sudo xcode-select -s "$X"
       - run: brew install xcodegen && xcodegen
       - name: Build the installable app
         run: |
@@ -26,7 +34,7 @@ jobs:
           cd build && zip -qry Shotline.ipa Payload
       - uses: actions/upload-artifact@v4
         with:
-          name: Shotline-ipa
+          name: Shotline-ipa-${{ matrix.os }}
           path: shotline/build/Shotline.ipa
           if-no-files-found: error
       - name: Test
@@ -51,5 +59,5 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: screenshots
+          name: screenshots-${{ matrix.os }}
           path: shotline/shots
