@@ -13,6 +13,7 @@ enum BestShot {
         var score = 0.0
         var sees = ""        // "Dog"
         var why = ""         // "Centered · fills the frame"
+        var tip = ""         // shown once it's framed
 
         func moved(by d: CGSize) -> Result {
             var r = self
@@ -84,9 +85,11 @@ enum BestShot {
             let inside = whole.max { $0.weight < $1.weight }?.rect
             let faces = whole.filter { $0.weight >= faceWeight }.count
             let anchor = inside ?? shot.crop.insetBy(dx: shot.crop.width * 0.2, dy: shot.crop.height * 0.2)
+            let picture = cut(shot.crop, from: image)
             return Result(crop: scaled(shot.crop, by: unit), anchor: scaled(anchor, by: unit), score: shot.score,
-                          sees: title(whole) ?? label(of: cut(shot.crop, from: image)),
-                          why: reasons(crop: shot.crop, subject: inside, faces: faces, clipped: clipped))
+                          sees: title(whole) ?? label(of: picture),
+                          why: reasons(crop: shot.crop, subject: inside, faces: faces, clipped: clipped),
+                          tip: tip(for: Renderer.average(picture)))
         }
     }
 
@@ -112,6 +115,17 @@ enum BestShot {
         if out.isEmpty { out.append("top photo score") }
         let text = out.prefix(2).joined(separator: " · ")
         return capitalized(text)
+    }
+
+    /// Advice from the shot's average colour, 0...255 per channel.
+    static func tip(for color: [Int]) -> String {
+        let (r, g, b) = (Double(color[0]), Double(color[1]), Double(color[2]))
+        let light = 0.3 * r + 0.59 * g + 0.11 * b
+        if light < 45 { return "Low light. Hold very still." }
+        if light > 205 { return "Very bright. Tap the subject to balance it." }
+        if r > b * 1.35 { return "Warm tones. Hold steady and shoot." }
+        if b > r * 1.2 { return "Cool, clean tones. Hold steady and shoot." }
+        return "Nice even light. Take the shot."
     }
 
     /// Names the people and pets that were actually detected: "Person & dog". Nil when there are none.

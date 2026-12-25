@@ -25,6 +25,9 @@ jobs:
             curl -fsSL --retry 3 -o photos/$n.jpg https://raw.githubusercontent.com/pjreddie/darknet/master/data/$n.jpg
           done
           curl -fsSL --retry 3 -o photos/bus.jpg https://raw.githubusercontent.com/ultralytics/ultralytics/main/ultralytics/assets/bus.jpg
+          for n in china flower; do
+            curl -fsSL --retry 3 -o photos/$n.jpg https://raw.githubusercontent.com/scikit-learn/scikit-learn/main/sklearn/datasets/images/$n.jpg
+          done
           swiftc -O -swift-version 5 -target arm64-apple-macosx15.0 Sources/{Geometry,Renderer,BestShot}.swift Tools/main.swift -o judge
           ./judge photos/*.jpg
   build:
@@ -72,10 +75,10 @@ jobs:
           xcrun simctl bootstatus "$SIM" -b
           xcrun simctl install "$SIM" build-sim/Build/Products/Debug-iphonesimulator/Shotline.app
           mkdir -p shots
-          for s in camera guide editor adjust effects; do
+          for s in camera guide framed editor adjust effects; do
             args=(); [ $s = camera ] || args=(-demo $s)
             xcrun simctl launch --terminate-running-process "$SIM" com.personal.Shotline "${args[@]}"
-            case $s in camera) sleep 8;; guide) sleep 14;; *) sleep 30;; esac
+            case $s in camera) sleep 8;; guide) sleep 14;; framed) sleep 18;; *) sleep 30;; esac
             xcrun simctl io "$SIM" screenshot shots/$s.png
           done
       - uses: actions/upload-artifact@v4

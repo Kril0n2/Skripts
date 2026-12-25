@@ -2,6 +2,7 @@ import SwiftUI
 
 struct EditorView: View {
     let image: CIImage
+    let isSaved: Bool        // the starting version is already in Photos
 
     private enum Tab: String, CaseIterable { case looks = "Looks", adjust = "Adjust", effects = "Effects", frames = "Frames" }
     private struct Control: Identifiable {
@@ -42,8 +43,9 @@ struct EditorView: View {
     @State private var confirmClose = false
     @State private var problem: String?
 
-    init(image: CIImage, edits start: Edits) {
+    init(image: CIImage, edits start: Edits, isSaved: Bool = false) {
         self.image = image
+        self.isSaved = isSaved
         #if targetEnvironment(simulator)
         if Demo.screen == "adjust" { _tab = State(initialValue: .adjust) }
         if Demo.screen == "effects" { _tab = State(initialValue: .effects) }
@@ -215,8 +217,10 @@ struct EditorView: View {
             Button { go(1) } label: { Image(systemName: "arrow.uturn.forward").frame(width: 44, height: 44) }
                 .disabled(step == history.count - 1).opacity(step == history.count - 1 ? 0.3 : 1).accessibilityLabel("Redo")
             Spacer()
-            Button { Task { await save() } } label: {
-                Group { if saving { ProgressView().tint(.black) } else { Label("Save", systemImage: "checkmark") } }
+            // Nothing changed since it was saved, so don't save a duplicate.
+            let isDone = isSaved && edits == history[0]
+            Button { if isDone { dismiss() } else { Task { await save() } } } label: {
+                Group { if saving { ProgressView().tint(.black) } else { Label(isDone ? "Done" : "Save", systemImage: "checkmark") } }
                     .frame(width: 108, height: 46)
                     .background(.accent, in: .capsule)
                     .foregroundStyle(.black)

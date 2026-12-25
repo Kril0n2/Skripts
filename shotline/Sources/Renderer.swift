@@ -136,6 +136,16 @@ enum Renderer {
         context.createCGImage(image, from: image.extent, format: .RGBA8, colorSpace: colorSpace)
     }
 
+    /// Mean colour as sRGB, 0...255 per channel.
+    static func average(_ image: CIImage) -> [Int] {
+        let f = CIFilter.areaAverage()
+        f.inputImage = image; f.extent = image.extent
+        var px = [UInt8](repeating: 0, count: 4)
+        context.render(f.outputImage!, toBitmap: &px, rowBytes: 4, bounds: CGRect(x: 0, y: 0, width: 1, height: 1),
+                       format: .RGBA8, colorSpace: CGColorSpace(name: CGColorSpace.sRGB)!)
+        return px.map(Int.init)
+    }
+
     /// Scaled down and rasterised, so slider drags don't decode the original each time.
     static func thumbnail(_ image: CIImage, longSide: CGFloat) -> CIImage {
         let scale = min(1, longSide / max(image.extent.width, image.extent.height))

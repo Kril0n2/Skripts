@@ -1,5 +1,6 @@
 import AVFoundation
 import AVKit
+import CoreMotion
 import PhotosUI
 import SwiftUI
 
@@ -8,6 +9,7 @@ struct CameraView: View {
     @Environment(\.scenePhase) private var scenePhase
     @AppStorage("grid") private var grid = true
     @AppStorage("suggest") private var suggest = true
+    @AppStorage("review") private var review = true
     @State private var pose: String?
     @State private var picked: PhotosPickerItem?
     @State private var picking = false
@@ -26,15 +28,16 @@ struct CameraView: View {
             preview
             Text(camera.hint)
                 .font(.footnote.weight(.medium))
-                .foregroundStyle(camera.phase == .idle ? Color.secondary : .accent)
+                .foregroundStyle(camera.phase == .idle ? Color.secondary : camera.phase == .framed ? .green : .accent)
                 .padding(.top, 10)
             Spacer(minLength: 8)
             tools
             bottomBar
         }
         .background(.black)
-        .onAppear { camera.findsShots = suggest; camera.start(); showDemo() }
+        .onAppear { camera.findsShots = suggest; camera.opensPhoto = review; camera.start(); showDemo() }
         .onChange(of: suggest) { camera.findsShots = suggest }
+        .onChange(of: review) { camera.opensPhoto = review }
         .onChange(of: scenePhase) {
             if scenePhase == .active, camera.editing == nil { camera.start() }
             if scenePhase == .background { camera.stop() }
@@ -53,7 +56,7 @@ struct CameraView: View {
         }
         .photosPicker(isPresented: $picking, selection: $picked, matching: .images)
         .fullScreenCover(item: $camera.editing, onDismiss: { camera.start() }) { shot in
-            EditorView(image: shot.image, edits: shot.edits)
+            EditorView(image: shot.image, edits: shot.edits, isSaved: shot.isSaved)
         }
         .onCameraCaptureEvent { event in if event.phase == .ended { camera.shutter() } }
         .sensoryFeedback(trigger: camera.phase) { _, new in
@@ -64,8 +67,9 @@ struct CameraView: View {
     private func showDemo() {
         #if targetEnvironment(simulator)
         switch Demo.screen {
-        case "guide":
+        case "guide", "framed":
             DispatchQueue.main.asyncAfter(deadline: .now() + 1) { camera.beginFraming() }
+            if Demo.screen == "framed" { DispatchQueue.main.asyncAfter(deadline: .now() + 11) { camera.demoFramed() } }
         case .some: camera.editing = Shot(image: Demo.image, edits: Enhancer.best(for: Demo.image, style: .original))
         case nil: break
         }
@@ -78,8 +82,15 @@ struct CameraView: View {
         HStack(spacing: 22) {
             Menu {
                 Picker("Shape", selection: $camera.ratio) { ForEach(Ratio.allCases) { Text($0.rawValue).tag($0) } }
+                if camera.canRaw { Toggle("ProRAW", systemImage: "r.square.on.square", isOn: $camera.raw) }
             } label: {
-                Label(camera.ratio.rawValue, systemImage: "rectangle.portrait").labelStyle(.titleAndIcon)
+                HStack(spacing: 6) {
+                    Image(systemName: "rectangle.portrait")
+                    VStack(alignment: .leading, spacing: 0) {
+                        Text(camera.ratio.rawValue)
+                        if camera.canRaw, camera.raw { Text("RAW").font(.system(size: 9, weight: .bold)).foregroundStyle(.accent) }
+                    }
+                }
             }
             .disabled(!isFree)
             Spacer()
@@ -97,8 +108,9 @@ struct CameraView: View {
             }
             .accessibilityLabel("Enhanced copy style")
             Menu {
-                Toggle("Grid", isOn: $grid)
+                Toggle("Grid and level", isOn: $grid)
                 Toggle("Find shots automatically", isOn: $suggest)
+                Toggle("Open photos after taking them", isOn: $review)
                 Button("Edit a photo", systemImage: "photo") { picking = true }
             } label: { Image(systemName: "ellipsis").frame(width: 28, height: 28) }
             .accessibilityLabel("More")
@@ -182,14 +194,21 @@ struct CameraView: View {
         Color.black
             .aspectRatio(camera.ratio.value, contentMode: .fit)
             .overlay { feed }
-            .overlay { if grid { Grid3().stroke(.white.opacity(0.22), lineWidth: 0.7) } }
+            .overlay { if grid { Grid3().stroke(.white.opacity(0.22), lineWidth: 0.7); LevelLine() } }
             .overlay {
                 if let pose {
                     Image(systemName: pose).resizable().scaledToFit().foregroundStyle(.white.opacity(0.35)).padding(50)
                 }
             }
-            .overlay { Color.black.opacity(camera.isCapturing ? 0.6 : 0).allowsHitTesting(false) }
-            .overlay { if camera.phase == .scanning { ProgressView().controlSize(.large).tint(.accent) } }
+            .overlay {
+                if camera.isCapturing {
+                    Color.black.opacity(0.5)
+                    HStack(spacing: 8) { ProgressView(); Text("Developing").font(.footnote.weight(.semibold)) }
+                        .padding(.horizontal, 16).padding(.vertical, 10)
+                        .background(.black.opacity(0.7), in: .capsule)
+                }
+            }
+            .overlay { if camera.phase == .scanning { ScanCount() } }
             .overlay { FramingOverlay(phase: camera.phase, box: camera.box,
                                       shot: camera.shots.indices.contains(camera.shotIndex) ? camera.shots[camera.shotIndex] : nil) }
             .overlay {
@@ -329,6 +348,57 @@ private struct Grid3: Shape {
     }
 }
 
+/// Counts 3, 2, 1 while the search runs, and waits on 1 if it needs longer.
+private struct ScanCount: View {
+    @State private var start = Date()
+
+    var body: some View {
+        TimelineView(.periodic(from: start, by: 0.25)) { t in
+            let n = max(1, 3 - Int(t.date.timeIntervalSince(start) / 1.4))
+            Text("\(n)").font(.system(size: 64, weight: .semibold)).foregroundStyle(.white).shadow(radius: 6)
+                .contentTransition(.numericText()).animation(.snappy, value: n)
+        }
+        .allowsHitTesting(false)
+        .accessibilityHidden(true)
+    }
+}
+
+/// A line that stays level with the ground: yellow when the phone is straight.
+private struct LevelLine: View {
+    @StateObject private var tilt = Tilt()
+
+    final class Tilt: ObservableObject {
+        @Published var degrees: Double?
+        private let motion = CMMotionManager()
+
+        func start() {
+            guard motion.isDeviceMotionAvailable else { return }
+            motion.deviceMotionUpdateInterval = 1 / 15
+            motion.startDeviceMotionUpdates(to: .main) { [weak self] m, _ in
+                guard let g = m?.gravity else { return }
+                // Pointing almost straight up or down, there is no horizon.
+                let turn = atan2(g.x, -g.y) * 180 / .pi
+                self?.degrees = abs(g.z) > 0.9 ? nil : turn.remainder(dividingBy: 90)
+            }
+        }
+        func stop() { motion.stopDeviceMotionUpdates() }
+    }
+
+    var body: some View {
+        ZStack {
+            if let d = tilt.degrees {
+                Rectangle().fill(abs(d) < 1 ? Color.accent : .white.opacity(0.7))
+                    .frame(width: 110, height: 1.5)
+                    .rotationEffect(.degrees(-d))
+            }
+        }
+        .allowsHitTesting(false)
+        .accessibilityHidden(true)
+        .onAppear { tilt.start() }
+        .onDisappear { tilt.stop() }
+    }
+}
+
 private struct FramingOverlay: View {
     let phase: CameraModel.Phase
     let box: CGRect?
@@ -342,6 +412,17 @@ private struct FramingOverlay: View {
         return min(box.maxY - 28, lowest)
     }
 
+    private func caption(_ shot: BestShot.Result, color: Color) -> some View {
+        VStack(spacing: 1) {
+            Text(shot.sees).font(.footnote.bold()).foregroundStyle(color)
+            Text(shot.why).font(.caption2.weight(.medium)).foregroundStyle(.white)
+        }
+        .lineLimit(1)
+        .padding(.horizontal, 12).padding(.vertical, 6)
+        .background(.black.opacity(0.6), in: .rect(cornerRadius: 10))
+        .fixedSize()
+    }
+
     var body: some View {
         GeometryReader { geo in
             let middle = CGPoint(x: geo.size.width / 2, y: geo.size.height / 2)
@@ -352,21 +433,17 @@ private struct FramingOverlay: View {
             if phase == .guiding || phase == .framed {
                 Image(systemName: "plus").font(.title3).foregroundStyle(phase == .framed ? .green : .accent).position(middle)
             }
+            if phase == .framed, let shot {
+                caption(shot, color: .green).position(x: middle.x, y: geo.size.height * 0.64)
+            }
             if let box {
                 RoundedRectangle(cornerRadius: min(12, box.width / 4))
                     .stroke(.accent, lineWidth: 3)
                     .frame(width: box.width, height: box.height)
                     .position(x: box.midX, y: box.midY)
                 if phase == .guiding, let shot {
-                    VStack(spacing: 1) {
-                        Text(shot.sees).font(.footnote.bold()).foregroundStyle(.accent)
-                        Text(shot.why).font(.caption2.weight(.medium)).foregroundStyle(.white)
-                    }
-                    .lineLimit(1)
-                    .padding(.horizontal, 12).padding(.vertical, 6)
-                    .background(.black.opacity(0.6), in: .rect(cornerRadius: 10))
-                    .fixedSize()
-                    .position(x: min(max(box.midX, 125), geo.size.width - 125), y: captionY(box, in: geo.size.height))
+                    caption(shot, color: .accent)
+                        .position(x: min(max(box.midX, 125), geo.size.width - 125), y: captionY(box, in: geo.size.height))
                 }
                 if phase == .sizing {
                     Circle().fill(.accent).stroke(.black, lineWidth: 2).frame(width: 16, height: 16)

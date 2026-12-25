@@ -1,19 +1,21 @@
 import AVFoundation
 import Photos
 import SwiftUI
+import UniformTypeIdentifiers
 import Vision
 
 struct Shot: Identifiable {
     let id = UUID()
     let image: CIImage
     var edits = Edits()
+    var isSaved = false      // these exact edits are already in Photos
 }
 
 enum Ratio: String, CaseIterable, Identifiable {
-    case classic = "3:4", square = "1:1", tall = "9:16"
+    case classic = "3:4", portrait = "4:5", square = "1:1", tall = "9:16"
     var id: String { rawValue }
     var value: CGFloat {
-        switch self { case .classic: 3 / 4; case .square: 1; case .tall: 9 / 16 }
+        switch self { case .classic: 3 / 4; case .portrait: 4 / 5; case .square: 1; case .tall: 9 / 16 }
     }
 }
 
@@ -35,6 +37,15 @@ final class CameraModel: NSObject, ObservableObject {
     @Published var zoom: CGFloat = 1         // as shown to the user: 0.5, 1, 2...
     @Published var presets: [CGFloat] = [0.5, 1, 2, 4, 8]
     @Published var style = Look.original     // .original means "choose for me"
+    /// Keep the untouched original as an Apple ProRAW file.
+    @Published var raw = UserDefaults.standard.object(forKey: "raw") as? Bool ?? true {
+        didSet {
+            UserDefaults.standard.set(raw, forKey: "raw")
+            let on = raw
+            sessionQueue.async { self.setRaw(on) }
+        }
+    }
+    @Published var canRaw = false
     @Published var editing: Shot?
     @Published var last: Shot?
     @Published var thumbnail: UIImage? = UIImage(contentsOfFile: CameraModel.thumbnailURL.path)
@@ -49,6 +60,7 @@ final class CameraModel: NSObject, ObservableObject {
     let previewLayer = AVCaptureVideoPreviewLayer()
     var previewSize = CGSize.zero
     var findsShots = true
+    var opensPhoto = true                    // show each photo in the editor after taking it
 
     private let sessionQueue = DispatchQueue(label: "camera.session")
     private let videoQueue = DispatchQueue(label: "camera.video")
@@ -69,9 +81,11 @@ final class CameraModel: NSObject, ObservableObject {
     private var rotationObserver: NSKeyValueObservation?
     private var zoomObserver: NSKeyValueObservation?
     private var position = AVCaptureDevice.Position.back
+    private var pending: [Int64: (photo: Data?, raw: Data?)] = [:]
 
     // Session queue
     private var device: AVCaptureDevice?
+    private var wantsRaw = UserDefaults.standard.object(forKey: "raw") as? Bool ?? true
 
     // Video queue
     private var trackRequest: VNTrackObjectRequest?
@@ -159,8 +173,10 @@ final class CameraModel: NSObject, ObservableObject {
             c.automaticallyAdjustsVideoMirroring = false
             c.isVideoMirrored = position == .front
         }
+        photoOutput.isAppleProRAWEnabled = wantsRaw && photoOutput.isAppleProRAWSupported
         session.commitConfiguration()
         device = camera
+        let canRaw = photoOutput.isAppleProRAWSupported
 
         let factor = camera.displayVideoZoomFactorMultiplier
         let low = camera.minAvailableVideoZoomFactor * factor
@@ -169,6 +185,7 @@ final class CameraModel: NSObject, ObservableObject {
 
         DispatchQueue.main.async {
             self.access = .ready
+            self.canRaw = canRaw
             self.zoomLimits = low...high
             self.presets = [0.5, 1, 2, 4, 8].filter { $0 >= low - 0.05 && $0 <= high }
             self.zoomObserver = camera.observe(\.videoZoomFactor, options: [.initial, .new]) { [weak self] d, _ in
@@ -182,6 +199,14 @@ final class CameraModel: NSObject, ObservableObject {
                 DispatchQueue.main.async { self?.rotatePreview(angle) }
             }
         }
+    }
+
+    private func setRaw(_ on: Bool) {
+        wantsRaw = on
+        guard device != nil, photoOutput.isAppleProRAWSupported else { return }
+        session.beginConfiguration()
+        photoOutput.isAppleProRAWEnabled = on
+        session.commitConfiguration()
     }
 
     private func rotatePreview(_ angle: CGFloat) {
@@ -243,7 +268,7 @@ final class CameraModel: NSObject, ObservableObject {
         stopTracking()
         guard findsShots, previewSize.width > 0 else { beginSizing(); return }
         phase = .scanning
-        hint = "Finding the best shot… hold steady"
+        hint = "Finding your shot… hold steady"
         let scan = Scan(
             visible: Geometry.normalizedRect(view: CGRect(origin: .zero, size: previewSize), source: sourceSize, view: previewSize),
             aspect: ratio.value, zoomRoom: zoomLimits.upperBound / startZoom)
@@ -304,7 +329,7 @@ final class CameraModel: NSObject, ObservableObject {
         alignedFrames = 0
         zoomBeforeFraming = zoom
         phase = .guiding
-        hint = "Move until the frame meets the +"
+        hint = Geometry.direction(center: CGPoint(x: crop.midX, y: crop.midY), box: crop.size, view: previewSize)
         #if !targetEnvironment(simulator)
         focus(at: CGPoint(x: anchor.midX, y: anchor.midY))
         #endif
@@ -343,6 +368,8 @@ final class CameraModel: NSObject, ObservableObject {
         box = now
         let aligned = Geometry.isAligned(center: CGPoint(x: now.midX, y: now.midY), box: now.size, view: previewSize)
         alignedFrames = aligned ? alignedFrames + 1 : 0
+        let next = Geometry.direction(center: CGPoint(x: now.midX, y: now.midY), box: now.size, view: previewSize)
+        if next != hint { hint = next }
         if alignedFrames >= 4 { zoomIn(on: now.size) }
     }
 
@@ -350,9 +377,13 @@ final class CameraModel: NSObject, ObservableObject {
         stopTracking()
         phase = .framed
         box = nil
-        hint = "Framed. Take the shot."
+        hint = shots.indices.contains(shotIndex) ? shots[shotIndex].tip : "Framed. Take the shot."
         setZoom(Geometry.targetZoom(current: zoom, box: size, view: previewSize, max: zoomLimits.upperBound), animated: true)
     }
+
+    #if targetEnvironment(simulator)
+    func demoFramed() { if let box { zoomIn(on: box.size) } }
+    #endif
 
     // MARK: Capture
 
@@ -380,7 +411,7 @@ final class CameraModel: NSObject, ObservableObject {
         guard access == .ready, !isCapturing else { return }
         #if targetEnvironment(simulator)
         let data = Renderer.context.jpegRepresentation(of: Demo.image, colorSpace: Renderer.colorSpace)
-        photoQueue.async { self.process(data) }
+        photoQueue.async { self.process(data, raw: nil) }
         #else
         isCapturing = true
         let angle = rotation?.videoRotationAngleForHorizonLevelCapture ?? 90
@@ -391,7 +422,11 @@ final class CameraModel: NSObject, ObservableObject {
                 return
             }
             if c.isVideoRotationAngleSupported(angle) { c.videoRotationAngle = angle }
-            let settings = AVCapturePhotoSettings()
+            // ProRAW comes with a normal photo alongside, which the enhanced copy is made from.
+            let proRAW = self.wantsRaw ? self.photoOutput.availableRawPhotoPixelFormatTypes.first(where: AVCapturePhotoOutput.isAppleProRAWPixelFormat) : nil
+            let codec: AVVideoCodecType = self.photoOutput.availablePhotoCodecTypes.contains(.hevc) ? .hevc : .jpeg
+            let settings = proRAW.map { AVCapturePhotoSettings(rawPixelFormatType: $0, processedFormat: [AVVideoCodecKey: codec]) }
+                ?? AVCapturePhotoSettings()
             settings.photoQualityPrioritization = .quality
             if self.photoOutput.supportedFlashModes.contains(flash) { settings.flashMode = flash }
             self.photoOutput.capturePhoto(with: settings, delegate: self)
@@ -400,33 +435,41 @@ final class CameraModel: NSObject, ObservableObject {
     }
 
     /// Runs on `photoQueue`: saves the untouched photo and an enhanced copy.
-    private func process(_ data: Data?) {
+    private func process(_ data: Data?, raw: Data?) {
         guard let data, let whole = Renderer.load(data) else {
-            DispatchQueue.main.async { self.hint = "That photo failed. Try again." }
+            DispatchQueue.main.async { self.finish(nil, hint: "That photo failed. Try again.") }
             return
         }
         let (ratio, style) = DispatchQueue.main.sync { (self.ratio, self.style) }
         let image = Renderer.crop(whole, portraitAspect: ratio.value)
         // Uncropped photos keep the camera's own file, byte for byte.
         let isWhole = abs(image.extent.width - whole.extent.width) < 8 && abs(image.extent.height - whole.extent.height) < 8
-        let original = isWhole ? data : Renderer.encode(image, Edits())
+        let original = raw != nil ? nil : isWhole ? data : Renderer.encode(image, Edits())
         let edits = Enhancer.best(for: image, style: style)
         let thumb = Renderer.cgImage(Renderer.render(Renderer.thumbnail(image, longSide: 260), edits)).map { UIImage(cgImage: $0) }
-        DispatchQueue.main.async {
-            self.last = Shot(image: image, edits: edits)
-            self.thumbnail = thumb
-        }
         try? thumb?.jpegData(compressionQuality: 0.8)?.write(to: Self.thumbnailURL)
-        guard let original, let enhanced = Renderer.encode(image, edits) else {
-            DispatchQueue.main.async { self.hint = "That photo couldn't be processed." }
-            return
-        }
+        let enhanced = Renderer.encode(image, edits)
         Task { @MainActor in
+            self.thumbnail = thumb
+            var shot = Shot(image: image, edits: edits)
+            guard let enhanced, original != nil || raw != nil else {
+                self.finish(shot, hint: "That photo couldn't be processed.")
+                return
+            }
             do {
-                try await PhotoSaver.save([original, enhanced])
-                self.hint = "Saved the original and an enhanced copy"
-            } catch { self.hint = error.localizedDescription }
+                try await PhotoSaver.save([original, enhanced].compactMap { $0 }, raw: raw)
+                shot.isSaved = true
+                self.finish(shot, hint: raw == nil ? "Saved the original and an enhanced copy" : "Saved the RAW and an enhanced copy")
+            } catch { self.finish(shot, hint: error.localizedDescription) }
         }
+    }
+
+    private func finish(_ shot: Shot?, hint: String) {
+        self.hint = hint
+        if let shot { last = shot }
+        guard opensPhoto || shot == nil else { return }
+        isCapturing = false
+        if let shot { editing = shot }
     }
 }
 
@@ -435,10 +478,15 @@ enum PhotoSaver {
         var errorDescription: String? { "Not saved: allow Photos in Settings > Shotline." }
     }
 
-    static func save(_ files: [Data]) async throws {
+    static func save(_ files: [Data], raw: Data? = nil) async throws {
         let access = await PHPhotoLibrary.requestAuthorization(for: .addOnly)
         guard access == .authorized || access == .limited else { throw NoAccess() }
         try await PHPhotoLibrary.shared().performChanges {
+            if let raw {
+                let options = PHAssetResourceCreationOptions()
+                options.uniformTypeIdentifier = UTType.dng.identifier
+                PHAssetCreationRequest.forAsset().addResource(with: .photo, data: raw, options: options)
+            }
             for data in files { PHAssetCreationRequest.forAsset().addResource(with: .photo, data: data, options: nil) }
         }
     }
@@ -446,10 +494,21 @@ enum PhotoSaver {
 
 extension CameraModel: AVCapturePhotoCaptureDelegate {
     func photoOutput(_ output: AVCapturePhotoOutput, didFinishProcessingPhoto photo: AVCapturePhoto, error: Error?) {
-        let data = error == nil ? photo.fileDataRepresentation() : nil
+        guard error == nil, let data = photo.fileDataRepresentation() else { return }
+        let id = photo.resolvedSettings.uniqueID, isRaw = photo.isRawPhoto
         DispatchQueue.main.async {
-            self.isCapturing = false
-            self.photoQueue.async { self.process(data) }
+            if isRaw { self.pending[id, default: (nil, nil)].raw = data } else { self.pending[id, default: (nil, nil)].photo = data }
+        }
+    }
+
+    /// Comes last, once the RAW file and the normal photo have both arrived.
+    func photoOutput(_ output: AVCapturePhotoOutput, didFinishCaptureFor settings: AVCaptureResolvedPhotoSettings, error: Error?) {
+        let id = settings.uniqueID
+        DispatchQueue.main.async {
+            let files = self.pending.removeValue(forKey: id)
+            // With the editor about to open, the camera waits; otherwise it's free for the next photo.
+            if !self.opensPhoto { self.isCapturing = false }
+            self.photoQueue.async { self.process(files?.photo, raw: files?.raw) }
         }
     }
 }

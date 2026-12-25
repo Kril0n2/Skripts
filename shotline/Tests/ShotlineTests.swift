@@ -53,13 +53,7 @@ final class ShotlineTests: XCTestCase {
     private let gray = CIImage(color: CIColor(red: 0.5, green: 0.5, blue: 0.5, colorSpace: CGColorSpace(name: CGColorSpace.sRGB)!)!)
         .cropped(to: CGRect(x: 0, y: 0, width: 300, height: 400))
 
-    private func average(_ image: CIImage) -> [Int] {
-        let avg = image.applyingFilter("CIAreaAverage", parameters: [kCIInputExtentKey: CIVector(cgRect: image.extent)])
-        var px = [UInt8](repeating: 0, count: 4)
-        Renderer.context.render(avg, toBitmap: &px, rowBytes: 4, bounds: CGRect(x: 0, y: 0, width: 1, height: 1),
-                                format: .RGBA8, colorSpace: CGColorSpace(name: CGColorSpace.sRGB)!)
-        return px.map(Int.init)
-    }
+    private func average(_ image: CIImage) -> [Int] { Renderer.average(image) }
 
     func testNoEditsLeavesPhotoAlone() { XCTAssertEqual(average(Renderer.render(gray, Edits())), average(gray)) }
 
@@ -160,5 +154,24 @@ final class ShotlineTests: XCTestCase {
         let merged = BestShot.distinct([seen("", 0.35), body])
         XCTAssertEqual(merged.count, 1)
         XCTAssertEqual(merged.first?.name, "person")
+    }
+
+    func testDirectionsPointAtTheBox() {
+        func way(_ x: CGFloat, _ y: CGFloat) -> String {
+            Geometry.direction(center: CGPoint(x: x, y: y), box: CGSize(width: 100, height: 133), view: view)
+        }
+        XCTAssertEqual(way(330, 280), "Move your phone right")
+        XCTAssertEqual(way(60, 280), "Move your phone left")
+        XCTAssertEqual(way(210, 60), "Move your phone up")
+        XCTAssertEqual(way(210, 480), "Move your phone down")
+        XCTAssertEqual(way(202, 268), "Centered. Hold it there…")
+    }
+
+    func testTipMatchesTheLight() {
+        XCTAssertEqual(BestShot.tip(for: [20, 20, 20, 255]), "Low light. Hold very still.")
+        XCTAssertTrue(BestShot.tip(for: [200, 140, 90, 255]).hasPrefix("Warm"))
+        XCTAssertTrue(BestShot.tip(for: [90, 130, 190, 255]).hasPrefix("Cool"))
+        XCTAssertTrue(BestShot.tip(for: [240, 240, 240, 255]).hasPrefix("Very bright"))
+        XCTAssertTrue(BestShot.tip(for: [128, 128, 128, 255]).hasPrefix("Nice"))
     }
 }
