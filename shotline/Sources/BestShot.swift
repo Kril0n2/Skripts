@@ -104,13 +104,21 @@ enum BestShot {
             let clipped = !closeUp && found.contains { isClipped($0.rect, by: shot.crop) }
             // An alternative that only shows part of something is not worth offering.
             if rank > 0, whole.isEmpty, clipped { return nil }
-            let main = whole.max { $0.weight < $1.weight }
+            var main = whole.max { $0.weight < $1.weight }
+            if let m = main, !m.color.isEmpty {
+                // Only mention a colour that is really the subject's, and big enough in the shot to notice.
+                let isNoticeable = cover(of: shot.crop, by: m.rect) > 0.03
+                main?.color = isNoticeable ? pixels.mainColor(in: scaled(m.rect, by: unit)) ?? "" : ""
+            }
             let inside = main?.rect, color = main?.color ?? ""
             let faces = whole.filter { $0.weight >= faceWeight }.count
             let anchor = inside ?? shot.crop.insetBy(dx: shot.crop.width * 0.2, dy: shot.crop.height * 0.2)
             let picture = cut(shot.crop, from: image)
+            let sees = title(whole) ?? coloredLabel(main, in: image) ?? label(of: picture)
+            // An extra shot has to be of something.
+            if rank > 0, sees == "Best view" { return nil }
             return Result(crop: scaled(shot.crop, by: unit), anchor: scaled(anchor, by: unit), score: shot.score,
-                          sees: title(whole) ?? coloredLabel(main, in: image) ?? label(of: picture),
+                          sees: sees,
                           why: reasons(crop: shot.crop, subject: inside, faces: faces, clipped: clipped, closeUp: closeUp,
                                        light: pixels.light(in: scaled(shot.crop, by: unit)), color: color),
                           tip: color.isEmpty ? tip(for: Renderer.average(picture)) : "Let the \(color) stand out. Take the shot.")

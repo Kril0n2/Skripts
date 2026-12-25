@@ -96,11 +96,26 @@ struct Pixels {
         return found.sorted { $0.size > $1.size }.prefix(3).map(\.pop)
     }
 
+    /// The colour most of a normalized, top-left rect really is, or nil when no strong one covers much of it.
+    func mainColor(in r: CGRect) -> String? {
+        let x0 = min(max(Int(r.minX * CGFloat(width)), 0), width - 1), x1 = min(max(Int(r.maxX * CGFloat(width)), x0 + 1), width)
+        let y0 = min(max(Int(r.minY * CGFloat(height)), 0), height - 1), y1 = min(max(Int(r.maxY * CGFloat(height)), y0 + 1), height)
+        var counts: [String: Int] = [:]
+        for y in y0..<y1 {
+            for x in x0..<x1 {
+                let i = (y * width + x) * 4
+                if let name = strongColor(rgba[i], rgba[i + 1], rgba[i + 2], minSaturation: 0.45) { counts[name, default: 0] += 1 }
+            }
+        }
+        guard let best = counts.max(by: { $0.value < $1.value }) else { return nil }
+        return Double(best.value) > 0.15 * Double((x1 - x0) * (y1 - y0)) ? best.key : nil
+    }
+
     /// Nil for dull colours, and for green and light blue, which are usually leaves and sky.
-    private func strongColor(_ r8: UInt8, _ g8: UInt8, _ b8: UInt8) -> String? {
+    private func strongColor(_ r8: UInt8, _ g8: UInt8, _ b8: UInt8, minSaturation: Double = 0.65) -> String? {
         let r = Double(r8), g = Double(g8), b = Double(b8)
         let high = max(r, g, b), low = min(r, g, b), range = high - low
-        guard high > 120, range / high > 0.65 else { return nil }
+        guard high > 120, range / high > minSaturation else { return nil }
         var hue = 0.0
         if high == r { hue = (g - b) / range } else if high == g { hue = 2 + (b - r) / range } else { hue = 4 + (r - g) / range }
         hue *= 60

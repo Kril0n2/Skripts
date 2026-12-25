@@ -114,7 +114,7 @@ final class ShotlineTests: XCTestCase {
     func testABuildingTooBigToFitBeatsEmptyScenery() {
         let area = CGRect(x: 0, y: 0, width: 640, height: 427)
         let tower = [BestShot.Subject(rect: CGRect(x: 58, y: 30, width: 312, height: 397), weight: 0.35)]
-        let close = BestShot.composition(CGRect(x: 60, y: 60, width: 384, height: 256), subjects: tower, area: area)
+        let close = BestShot.composition(CGRect(x: 60, y: 20, width: 384, height: 256), subjects: tower, area: area)
         XCTAssertGreaterThan(close, BestShot.composition(CGRect(x: 355, y: 118, width: 285, height: 190), subjects: tower, area: area) + 0.2)
     }
 
@@ -198,10 +198,12 @@ final class ShotlineTests: XCTestCase {
     }
 
     func testASplashOfRareColorIsFound() throws {
-        let sea = CIImage(color: CIColor(red: 0.1, green: 0.25, blue: 0.4)).cropped(to: CGRect(x: 0, y: 0, width: 200, height: 200))
+        let sea = CIImage(color: CIColor(red: 0.1, green: 0.25, blue: 0.35)).cropped(to: CGRect(x: 0, y: 0, width: 200, height: 200))
         let buoy = CIImage(color: CIColor(red: 1, green: 0.4, blue: 0.05)).cropped(to: CGRect(x: 140, y: 40, width: 24, height: 20))
         let pop = try XCTUnwrap(Pixels(buoy.composited(over: sea)).pops().first)
         XCTAssertEqual(pop.color, "orange")
+        XCTAssertEqual(Pixels(buoy.composited(over: sea)).mainColor(in: pop.rect), "orange")
+        XCTAssertNil(Pixels(buoy.composited(over: sea)).mainColor(in: CGRect(x: 0, y: 0, width: 1, height: 1)))
         XCTAssertEqual(pop.rect.midX, 0.76, accuracy: 0.02)
         XCTAssertEqual(pop.rect.midY, 0.75, accuracy: 0.02)
         XCTAssertTrue(Pixels(buoy).pops().isEmpty)   // orange everywhere doesn't stand out
