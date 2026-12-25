@@ -131,11 +131,15 @@ enum BestShot {
 
     /// What Apple's classifier calls the picture, skipping words too vague to be useful.
     static func label(of image: CIImage) -> String {
-        let request = VNClassifyImageRequest()
-        try? VNImageRequestHandler(ciImage: Renderer.thumbnail(image, longSide: 512)).perform([request])
+        let request = VNClassifyImageRequest(), people = VNDetectHumanRectanglesRequest()
+        people.upperBodyOnly = false
+        let handler = VNImageRequestHandler(ciImage: Renderer.thumbnail(image, longSide: 1024))
+        for r in [request, people] as [VNRequest] { try? handler.perform([r]) }
+        // People matter more than what they carry, and can be too small to spot until zoomed in.
+        let seen = (people.results ?? []).filter { $0.boundingBox.height > 0.25 }.count
+        if seen > 0 { return seen == 1 ? "Person" : "\(seen) people" }
         let results = request.results ?? []
-        // People matter more than what they carry or stand on.
-        if results.contains(where: { $0.identifier == "people" && $0.confidence > 0.5 }) { return "People" }
+        if results.contains(where: { $0.identifier == "people" && $0.confidence > 0.35 }) { return "People" }
         let labels = results.filter { $0.confidence > 0.35 && !vague.contains($0.identifier) }
         guard let top = labels.map(\.confidence).max() else { return "Best view" }
         // Ties run from general to specific (bird, eagle), so take the last.
@@ -149,7 +153,7 @@ enum BestShot {
         "animal", "mammal", "canine", "feline", "ungulates", "outdoor", "structure", "material", "people", "adult", "clothing",
         "plant", "land", "wood_processed", "wood_natural", "textile", "conveyance", "vehicle", "machine", "raptor", "liquid", "food",
         "consumer_electronics", "container", "furniture", "tool", "art", "interior_room", "blue_sky", "cloudy", "daytime", "document",
-        "printed_page", "foliage", "sports_equipment", "recreation",
+        "printed_page", "foliage", "sports_equipment", "recreation", "toy", "luggage", "bag",
     ]
 
     struct Scored { var crop: CGRect; var score: Double }
