@@ -109,6 +109,13 @@ enum BestShot {
             let clipped = !closeUp && found.contains { isClipped($0.rect, by: shot.crop) }
             // An alternative that only shows part of something is not worth offering.
             if rank > 0, whole.isEmpty, clipped { return nil }
+            // Nor is a scrap of a bigger subject, like a giraffe's tail.
+            let heaviest = whole.map(\.weight).max() ?? 0
+            let isScrap = found.contains { s in
+                guard s.weight >= heaviest, !isTooBig(s, in: area, aspect: aspect), !shot.crop.contains(s.rect) else { return false }
+                return cover(of: shot.crop, by: s.rect) > 0.3 && cover(of: s.rect, by: shot.crop) < 0.35
+            }
+            if rank > 0, isScrap { return nil }
             var main = whole.max { $0.weight < $1.weight }
             if let m = main, !m.color.isEmpty {
                 // Only mention a colour that is really the subject's, and big enough in the shot to notice.
@@ -214,7 +221,7 @@ enum BestShot {
             $0.confidence > 0.5 && !vague.contains($0.identifier) && !backdrop.contains($0.identifier)
         }
         guard let top = clear.map(\.confidence).max() else { return nil }
-        return clear.last { $0.confidence > top - 0.005 }?.identifier.replacingOccurrences(of: "_", with: " ")
+        return clear.last(where: { $0.confidence > top - 0.005 }).map { plain($0.identifier) }
     }
 
     /// What Apple's classifier calls the picture, skipping words too vague to be useful.
@@ -235,7 +242,12 @@ enum BestShot {
         guard let top = labels.map(\.confidence).max() else { return "Best view" }
         // Ties run from general to specific (bird, eagle), so take the last.
         guard let best = labels.last(where: { $0.confidence > top - 0.005 }) else { return "Best view" }
-        return capitalized(best.identifier.replacingOccurrences(of: "_", with: " "))
+        return capitalized(plain(best.identifier))
+    }
+
+    /// The classifier's word for it, as people would say it.
+    private static func plain(_ id: String) -> String {
+        ["automobile": "car", "waterways": "water", "lifesaver": "life ring"][id] ?? id.replacingOccurrences(of: "_", with: " ")
     }
 
     private static func capitalized(_ text: String) -> String { text.prefix(1).uppercased() + text.dropFirst() }
@@ -345,7 +357,7 @@ enum BestShot {
             } else {
                 // Slicing through something tiny in the background hardly shows.
                 let size = min(1, Double(max(s.rect.width / crop.width, s.rect.height / crop.height)) / 0.15)
-                let cost = s.weight * size * min(1, inside * 2, (1 - inside) * 4)
+                let cost = s.weight * size * size * min(1, inside * 2, (1 - inside) * 4)
                 if !s.name.isEmpty { cutFaces += cost } else { cuts.append((cost, s.weight)) }
             }
         }
