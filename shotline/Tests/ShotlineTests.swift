@@ -299,4 +299,41 @@ final class ShotlineTests: XCTestCase {
         let gap = t.apply(SIMD3(0.2, -0.1, -1)) - f.aim
         XCTAssertEqual((gap * gap).sum(), 0, accuracy: 1e-12)
     }
+
+    private func picture(_ parts: [(CGRect, CIColor)], on back: CIColor) -> Pixels {
+        let all = CGRect(x: 0, y: 0, width: 150, height: 200)
+        return Pixels(parts.reduce(CIImage(color: back).cropped(to: all)) { CIImage(color: $1.1).cropped(to: $1.0).composited(over: $0) })
+    }
+
+    func testDarkSidesMakeAFrameAndLightsGlow() {
+        let whole = CGRect(x: 0, y: 0, width: 1, height: 1), dark = CIColor(red: 0.02, green: 0.02, blue: 0.03), sky = CIColor(red: 0.4, green: 0.6, blue: 0.9)
+        let arch = picture([(CGRect(x: 35, y: 40, width: 80, height: 130), sky)], on: dark).light(in: whole)
+        let open = picture([], on: sky).light(in: whole), black = picture([], on: dark).light(in: whole)
+        XCTAssertGreaterThan(arch.frame, 0.8)
+        XCTAssertEqual(open.frame, 0, accuracy: 0.01)
+        XCTAssertGreaterThan(arch.score, open.score)
+        XCTAssertLessThan(black.score, 0)
+        let window = picture([(CGRect(x: 60, y: 90, width: 30, height: 20), CIColor(red: 1, green: 0.6, blue: 0.1))], on: dark).light(in: whole)
+        XCTAssertGreaterThan(window.glow, 0.8)
+    }
+
+    func testMoveSuggestions() {
+        func move(_ sees: String, _ main: String = "", pitch: Double = 0, backlit: Bool = false, big: Bool = false, far: Bool = false, lines: Bool = false, frame: Double = 0) -> String {
+            BestShot.move(sees: sees, main: main, pitch: pitch, isBacklit: backlit, cannotFit: big, isFar: far, lines: lines, frame: frame)
+        }
+        XCTAssertEqual(move("Cat", "cat", pitch: -40), "Crouch to its eye level")
+        XCTAssertEqual(move("Cat", "cat"), "")
+        XCTAssertEqual(move("Person", "person", backlit: true), "Swap sides so light hits their face")
+        XCTAssertEqual(move("Roof", big: true), "Step back to fit it all in")
+        XCTAssertEqual(move("Lighthouse"), "Step back and frame it with a tree or arch")
+        XCTAssertEqual(move("Lighthouse", frame: 0.9), "")
+    }
+
+    func testATinyFigureShowsScale() {
+        let crop = CGRect(x: 0, y: 0, width: 300, height: 400)
+        func has(_ r: CGRect) -> Bool { BestShot.hasTinyFigure(crop, in: [BestShot.Subject(rect: r, weight: 0.2, name: "person")]) }
+        XCTAssertTrue(has(CGRect(x: 150, y: 250, width: 10, height: 25)))
+        XCTAssertFalse(has(CGRect(x: 100, y: 100, width: 90, height: 220)))
+        XCTAssertFalse(has(CGRect(x: 2, y: 250, width: 10, height: 25)))
+    }
 }

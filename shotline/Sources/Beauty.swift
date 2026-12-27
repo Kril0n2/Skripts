@@ -18,11 +18,16 @@ struct Pixels {
         var blown = 0.0, crushed = 0.0     // share of pixels with no detail left
         var contrast = 0.0, color = 0.0    // 0...1
         var messyEdge = 0.0                // 0...1: things sliced through by the top or bottom edge
+        var frame = 0.0                    // 0...1: dark sides around a brighter middle, like an arch, trees or an alley
+        var glow = 0.0                     // 0...1: warm lights in a dark scene
 
-        /// About -0.6...0.45: how good the light, colour and borders are.
+        /// About -0.6...0.85: how good the light, colour and borders are.
         var score: Double {
-            let lost = 0.8 * max(0, blown - 0.03) + 0.4 * max(0, crushed - 0.08)
-            return 0.15 * contrast + 0.3 * color - min(lost, 0.35) - 0.3 * messyEdge
+            // Deep shadow is wasted space, unless it surrounds something bright. Then it's what makes the picture.
+            let moody = max(frame, glow)
+            let lost = 0.8 * max(0, blown - 0.03) + 0.4 * max(0, crushed - 0.08) * (1 - moody)
+            return 0.15 * contrast + 0.3 * color + 0.25 * frame + 0.15 * glow
+                - min(lost, 0.35) - 0.3 * messyEdge * (1 - 0.6 * frame)
         }
     }
 
@@ -32,6 +37,9 @@ struct Pixels {
         let y0 = min(max(Int(r.minY * CGFloat(height)), 0), height - 1), y1 = min(max(Int(r.maxY * CGFloat(height)), y0 + 1), height)
         var luma = Spread(), redGreen = Spread(), yellowBlue = Spread(), top = Spread(), bottom = Spread()
         var blown = 0.0, crushed = 0.0
+        var left = Spread(), right = Spread(), middle = Spread(), warm = Spread(), rest = Spread()
+        let w = x1 - x0, h = y1 - y0, side = max(w * 14 / 100, 1)
+        let core = (x: (x0 + w * 3 / 10)...(x0 + w * 7 / 10), y: (y0 + h / 5)...(y0 + h * 3 / 4))
         for y in y0..<y1 {
             for x in x0..<x1 {
                 let i = (y * width + x) * 4
@@ -42,6 +50,10 @@ struct Pixels {
                 yellowBlue.add((r + g) / 2 - b)
                 if l > 250 { blown += 1 }
                 if l < 10 { crushed += 1 }
+                if x < x0 + side { left.add(l) }
+                if x >= x1 - side { right.add(l) }
+                if core.x.contains(x), core.y.contains(y) { middle.add(l) }
+                if r > 150, r > b * 1.5, l > 90 { warm.add(l) } else { rest.add(l) }
                 if y == y0 { top.add(l) }
                 if y == y1 - 1 { bottom.add(l) }
             }
@@ -54,7 +66,67 @@ struct Pixels {
         out.contrast = min(luma.deviation / 65, 1)
         out.color = min(vivid / 75, 1)
         out.messyEdge = 0.7 * min(top.deviation / 60, 1) + 0.3 * min(bottom.deviation / 60, 1)
+        func ramp(_ v: Double, from low: Double, to high: Double) -> Double { min(max((v - low) / (high - low), 0), 1) }
+        /// How much darker than the middle one side is.
+        func framing(_ side: Double) -> Double {
+            max(ramp(middle.mean - side, from: 15, to: 60), ramp(middle.mean / (side + 8), from: 1.4, to: 2.2) * ramp(middle.mean, from: 0, to: 45))
+                * ramp(-side, from: -110, to: -60)
+        }
+        if w > 12, h > 12 {
+            // Both sides is a real frame; one side alone still helps a little.
+            let l = framing(left.mean), r = framing(right.mean)
+            out.frame = max(min(l, r), 0.35 * max(l, r))
+            let lit = warm.count / luma.count
+            if rest.count > 0 { out.glow = ramp(lit, from: 0, to: 0.02) * ramp(-lit, from: -0.3, to: -0.15) * ramp(-rest.mean, from: -95, to: -55) }
+        }
         return out
+    }
+
+    /// Where strong slanted lines in the lower half run to, like rails, a road or a bridge, and how strongly (0...1).
+    func leadingLines() -> (point: CGPoint, strength: Double)? {
+        struct Edge { var x, y, nx, ny, power: Double }
+        var edges: [Edge] = [], total = 0.0
+        func l(_ x: Int, _ y: Int) -> Double {
+            let i = (y * width + x) * 4
+            return 0.3 * Double(rgba[i]) + 0.59 * Double(rgba[i + 1]) + 0.11 * Double(rgba[i + 2])
+        }
+        guard width > 20, height > 20 else { return nil }
+        for y in (height * 45 / 100)..<(height - 1) {
+            for x in 1..<(width - 1) {
+                let gx = (l(x + 1, y) - l(x - 1, y)) / 2, gy = (l(x, y + 1) - l(x, y - 1)) / 2, size = hypot(gx, gy)
+                guard size > 12, min(abs(gx), abs(gy)) / size > 0.3 else { continue }
+                edges.append(Edge(x: Double(x), y: Double(y), nx: gx / size, ny: gy / size, power: min(size, 60)))
+                total += min(size, 60)
+            }
+        }
+        guard edges.count > 60 else { return nil }
+        let w = Double(width), h = Double(height)
+        var best = (point: CGPoint.zero, share: 0.0)
+        for v in stride(from: 0.25, through: 0.6, by: 0.05) {
+            for u in stride(from: 0.25, through: 0.75, by: 0.0625) {
+                var hits = 0.0
+                for e in edges {
+                    let dx = e.x - u * w, dy = e.y - v * h
+                    if abs(dx * e.nx + dy * e.ny) < 0.05 * w, dx * dx + dy * dy > 0.04 * w * w { hits += e.power }
+                }
+                if hits / total > best.share { best = (CGPoint(x: u, y: v), hits / total) }
+            }
+        }
+        // By chance about a tenth to a fifth of the edges line up on some point.
+        let strength = min(max((best.share - 0.22) / 0.12, 0), 1)
+        return strength > 0 ? (best.point, strength) : nil
+    }
+
+    /// Average brightness of a normalized, top-left rect, 0...255.
+    func brightness(in r: CGRect) -> Double {
+        var all = Spread()
+        for y in max(Int(r.minY * CGFloat(height)), 0)..<max(min(Int(r.maxY * CGFloat(height)), height), max(Int(r.minY * CGFloat(height)), 0)) {
+            for x in max(Int(r.minX * CGFloat(width)), 0)..<max(min(Int(r.maxX * CGFloat(width)), width), max(Int(r.minX * CGFloat(width)), 0)) {
+                let i = (y * width + x) * 4
+                all.add(0.3 * Double(rgba[i]) + 0.59 * Double(rgba[i + 1]) + 0.11 * Double(rgba[i + 2]))
+            }
+        }
+        return all.count > 0 ? all.mean : 128
     }
 
     struct Pop { var color: String, rect: CGRect }   // normalized, top-left

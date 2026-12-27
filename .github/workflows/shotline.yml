@@ -33,6 +33,12 @@ jobs:
           curl -fsSL --retry 3 -o photos/cats.png https://raw.githubusercontent.com/huggingface/transformers/main/tests/fixtures/tests_samples/COCO/000000039769.png
           curl -fsSL --retry 3 -o photos/street.png https://raw.githubusercontent.com/open-mmlab/mmsegmentation/main/demo/demo.png
           curl -fsSL --retry 3 -o photos/park.jpg https://raw.githubusercontent.com/open-mmlab/mmdetection/main/demo/demo.jpg
+          for n in in/in38 in/in39 in/in53 style/tar7 style/tar14 style/tar24 style/tar54; do
+            curl -fsSL --retry 3 -o photos/$(basename $n).png https://raw.githubusercontent.com/luanfujun/deep-photo-styletransfer/master/examples/${n/in\//input/}.png
+          done
+          for n in hoovertowernight golden_gate; do
+            curl -fsSL --retry 3 -o photos/$n.jpg https://raw.githubusercontent.com/jcjohnson/neural-style/master/examples/inputs/$n.jpg
+          done
           swiftc -O -swift-version 5 -target arm64-apple-macosx15.0 Sources/{Geometry,Renderer,Beauty,BestShot}.swift Tools/main.swift -o judge
           printf '%s\0' photos/* | xargs -0 -n 1 -P 3 ./judge
   build:

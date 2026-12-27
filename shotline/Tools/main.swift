@@ -17,8 +17,9 @@ for path in CommandLine.arguments.dropFirst() {
     }
     let px = Pixels(image)
     print("BESTSHOT  \(name) pops \(px.pops())")
+    print("BESTSHOT  \(name) lines \(String(describing: px.leadingLines()))")
     for r in shots { print("BESTSHOT  \(name) light \(px.light(in: r.crop))") }
-    for (i, r) in shots.enumerated() { print("BESTSHOT  \(name) caption \(i + 1): \(r.sees) | \(r.why) | \(r.tip)") }
+    for (i, r) in shots.enumerated() { print("BESTSHOT  \(name) caption \(i + 1): \(r.sees) | \(r.why) | \(r.tip) | \(r.move)") }
     let classify = VNClassifyImageRequest()
     try? VNImageRequestHandler(ciImage: image).perform([classify])
     let labels = (classify.results ?? []).filter { $0.confidence > 0.3 }.prefix(14).map { "\($0.identifier) \(String(format: "%.2f", $0.confidence))" }

@@ -17,12 +17,13 @@ enum BestShot {
         var sees = ""        // "Dog"
         var why = ""         // "Centered · fills the frame"
         var tip = ""         // shown once it's framed
+        var move = ""        // "Crouch to its eye level": where to stand for a better one, when there's something to suggest
     }
 
     /// Up to three different shots, best first. Rects are normalized with a top-left origin.
     /// `visible` is the part of the image on screen, `aspect` is width / height of the photo,
-    /// `zoomRoom` is how much further the camera can zoom.
-    static func find(in image: CIImage, visible: CGRect, aspect: CGFloat, zoomRoom: CGFloat, budget: TimeInterval = 8,
+    /// `zoomRoom` is how much further the camera can zoom, `pitch` how many degrees it points up (or down, below zero).
+    static func find(in image: CIImage, visible: CGRect, aspect: CGFloat, zoomRoom: CGFloat, pitch: Double? = nil, budget: TimeInterval = 8,
                      progress: (String) -> Void = { _ in }, spotted: ([Spotted]) -> Void = { _ in }) -> [Result] {
         let start = Date()
         let size = image.extent.size
@@ -36,6 +37,7 @@ enum BestShot {
         let found = everything
             .map { Subject(rect: scaled($0.rect, by: size), weight: $0.weight, name: $0.name, color: $0.color) }
             .filter { area.intersection($0.rect).width > 0 }
+        let lines = pixels.leadingLines()
         // The most beautiful picture wins, whether or not there's anyone in it.
         let framing = 0.6, beauty = 1.2
         let unit = CGSize(width: 1 / size.width, height: 1 / size.height)
@@ -46,7 +48,11 @@ enum BestShot {
             let share = Double(crop.width * crop.height / (area.width * area.height))
             let framed = composition(crop, subjects: found, area: area)
             // Where the eye goes: an empty patch of sky scores low here, however pretty.
-            return framing * framed + 0.45 * (drawn - 0.5 * share) + pixels.light(in: scaled(crop, by: unit)).score
+            var score = framing * framed + 0.45 * (drawn - 0.5 * share) + pixels.light(in: scaled(crop, by: unit)).score
+            // Someone tiny in a big scene shows how big it is.
+            if hasTinyFigure(crop, in: found) { score += 0.2 }
+            if let lines, follows(lines.point, in: scaled(crop, by: unit)) { score += 0.2 * lines.strength }
+            return score
         }
         func judged(_ crop: CGRect, _ rules: Double) -> Scored {
             Scored(crop: crop, score: rules + beauty * appeal(of: cut(crop, from: image)))
@@ -119,15 +125,60 @@ enum BestShot {
             let faces = whole.filter { $0.weight >= faceWeight }.count
             let anchor = inside ?? shot.crop.insetBy(dx: shot.crop.width * 0.2, dy: shot.crop.height * 0.2)
             let picture = cut(shot.crop, from: image)
-            let sees = title(whole) ?? coloredLabel(main, in: image) ?? label(of: picture)
+            let light = pixels.light(in: scaled(shot.crop, by: unit))
+            let tiny = hasTinyFigure(shot.crop, in: found)
+            // With a tiny figure in it, the picture is of the place.
+            let sees = (tiny ? nil : title(whole)) ?? coloredLabel(main, in: image) ?? label(of: picture, people: !tiny)
             // An extra shot has to be of something.
             if rank > 0, sees == "Best view" { return nil }
+            let hasLines = lines.map { $0.strength > 0.4 && follows($0.point, in: scaled(shot.crop, by: unit)) } ?? false
+            let face = whole.filter { $0.weight >= faceWeight }.map(\.rect).max { $0.width < $1.width }
+            let isBacklit = face.map {
+                let around = pixels.brightness(in: scaled(shot.crop, by: unit)), on = pixels.brightness(in: scaled($0.insetBy(dx: $0.width * 0.25, dy: $0.height * 0.25), by: unit))
+                return on < 80 && around > on + 55
+            } ?? false
+            let cannotFit = main == nil && big.contains { cover(of: shot.crop, by: $0.rect) > 0.4 }
             return Result(crop: scaled(shot.crop, by: unit), anchor: scaled(anchor, by: unit), score: shot.score,
                           sees: sees,
                           why: reasons(crop: shot.crop, subject: inside, faces: faces, clipped: clipped, closeUp: closeUp,
-                                       light: pixels.light(in: scaled(shot.crop, by: unit)), color: color),
-                          tip: faces == 0 && isCrowded(picture) ? "Wait for the crowd to thin out, then shoot." : color.isEmpty ? tip(for: Renderer.average(picture)) : "Let the \(color) stand out. Take the shot.")
+                                       light: light, color: color, tiny: tiny, lines: hasLines),
+                          tip: faces == 0 && isCrowded(picture) ? "Wait for the crowd to thin out, then shoot." : color.isEmpty ? tip(for: Renderer.average(picture)) : "Let the \(color) stand out. Take the shot.",
+                          move: move(sees: sees, main: tiny ? "" : main?.name ?? "", pitch: pitch, isBacklit: isBacklit, cannotFit: cannotFit,
+                                     isFar: area.width / shot.crop.width > zoomRoom / 2.5, lines: hasLines, frame: light.frame))
         }
+    }
+
+    /// A small person, whole and clear of the sides.
+    static func hasTinyFigure(_ crop: CGRect, in subjects: [Subject]) -> Bool {
+        let people = subjects.filter { $0.name == "person" && crop.contains($0.rect) }
+        guard let tallest = people.map(\.rect).max(by: { $0.height < $1.height }), people.count < 4 else { return false }
+        let x = (tallest.midX - crop.minX) / crop.width
+        return tallest.height / crop.height > 0.025 && tallest.height / crop.height < 0.15 && x > 0.15 && x < 0.85
+    }
+
+    /// The lines run into the picture from below, to a spot well inside it.
+    private static func follows(_ point: CGPoint, in crop: CGRect) -> Bool {
+        let x = (point.x - crop.minX) / crop.width, y = (point.y - crop.minY) / crop.height
+        return x > 0.25 && x < 0.75 && y > 0.2 && y < 0.65 && crop.width > 0.35
+    }
+
+    /// The one change of position that would help most, or nothing.
+    static func move(sees: String, main: String, pitch: Double?, isBacklit: Bool, cannotFit: Bool, isFar: Bool, lines: Bool, frame: Double) -> String {
+        if isBacklit { return "Swap sides so light hits their face" }
+        if let pitch, pitch < -20 {
+            if ["cat", "dog"].contains(main) { return "Crouch to its eye level" }
+            if main == "person" { return "Get down to their eye level" }
+        }
+        if !main.isEmpty { return isFar ? "Walk closer for more detail" : "" }
+        if cannotFit { return "Step back to fit it all in" }
+        if isFar { return "Walk closer for more detail" }
+        let last = sees.split(separator: " ").last.map { $0.lowercased() } ?? ""
+        if ["water", "lake", "river", "puddle", "pond"].contains(last) { return "Crouch low to catch the reflection" }
+        if lines, abs(pitch ?? 0) < 25 { return "Crouch low so the lines lead in" }
+        if frame < 0.2, ["mountain", "lighthouse", "bridge", "skyscraper", "castle", "waterfall", "tower", "cityscape", "island", "monument"].contains(last) {
+            return "Step back and frame it with a tree or arch"
+        }
+        return ""
     }
 
     static func isClipped(_ r: CGRect, by crop: CGRect) -> Bool {
@@ -139,11 +190,15 @@ enum BestShot {
 
     /// The two most telling things measured about the framing, in plain words.
     static func reasons(crop: CGRect, subject: CGRect?, faces: Int, clipped: Bool, closeUp: Bool = false,
-                        light: Pixels.Light? = nil, color: String = "") -> String {
+                        light: Pixels.Light? = nil, color: String = "", tiny: Bool = false, lines: Bool = false) -> String {
         var out: [String] = []
         if faces > 1 { out.append("everyone's in frame") }
         if !color.isEmpty { out.append("the \(color) pops") }
+        if tiny { out.append("tiny figure shows the scale") }
+        if lines { out.append("lines lead you in") }
         if let light {
+            if light.frame > 0.6 { out.append("dark edges frame it") }
+            if light.glow > 0.5 { out.append("warm glow") }
             if light.color > 0.6 { out.append("rich color") }
             if light.contrast > 0.75, light.blown < 0.06 { out.append("striking light") }
         }
@@ -218,16 +273,16 @@ enum BestShot {
     }
 
     /// What Apple's classifier calls the picture, skipping words too vague to be useful.
-    static func label(of image: CIImage) -> String {
+    static func label(of image: CIImage, people countsPeople: Bool = true) -> String {
         let request = VNClassifyImageRequest(), people = VNDetectHumanRectanglesRequest()
         people.upperBodyOnly = false
         let handler = VNImageRequestHandler(ciImage: Renderer.thumbnail(image, longSide: 1024))
         for r in [request, people] as [VNRequest] { try? handler.perform([r]) }
         // People matter more than what they carry, and can be too small to spot until zoomed in.
         let seen = (people.results ?? []).filter { $0.boundingBox.height > 0.25 }.count
-        if seen > 0 { return seen == 1 ? "Person" : "\(seen) people" }
+        if countsPeople, seen > 0 { return seen == 1 ? "Person" : "\(seen) people" }
         let results = request.results ?? []
-        if results.contains(where: { $0.identifier == "people" && $0.confidence > 0.35 }) { return "People" }
+        if countsPeople, results.contains(where: { $0.identifier == "people" && $0.confidence > 0.35 }) { return "People" }
         // "Sky" or "grass" only when there is nothing better to say.
         let clear = results.filter { $0.confidence > 0.35 && !vague.contains($0.identifier) }
         let things = clear.filter { !backdrop.contains($0.identifier) }
@@ -387,12 +442,12 @@ enum BestShot {
                 people.upperBodyOnly = false
                 let handler = VNImageRequestHandler(ciImage: part)
                 for r in [objects, animals, people] as [VNRequest] { try? handler.perform([r]) }
-                func add(_ boxes: [CGRect], weight: Double, name: String = "") {
+                func add(_ boxes: [CGRect], weight: Double, name: String = "", smallest: CGFloat = 0.04) {
                     for box in boxes {
                         let r = Geometry.flipped(box)
                         // Skip what fills the tile, and what its inner edges cut through.
                         let isCut = (x > 0 && r.minX < 0.02) || (x < 0.5 && r.maxX > 0.98) || (y > 0 && r.minY < 0.02) || (y < 0.5 && r.maxY > 0.98)
-                        guard !isCut, r.width * r.height < 0.4, r.width > 0.04, r.height > 0.04 else { continue }
+                        guard !isCut, r.width * r.height < 0.4, r.width > smallest / 3, r.height > smallest, smallest < 0.04 || r.width > smallest else { continue }
                         out.append(Subject(rect: CGRect(x: x + r.minX / 2, y: y + r.minY / 2, width: r.width / 2, height: r.height / 2),
                                            weight: weight, name: name))
                     }
@@ -402,7 +457,7 @@ enum BestShot {
                     add([a.boundingBox], weight: 0.3, name: pet(at: a.boundingBox, in: part) ?? a.labels.first?.identifier.lowercased() ?? "")
                 }
                 // Distant passers-by only matter when there's nobody nearer.
-                if !havePeople { add((people.results ?? []).map(\.boundingBox).sorted { $0.height > $1.height }.prefix(2).map { $0 }, weight: 0.2, name: "person") }
+                if !havePeople { add((people.results ?? []).map(\.boundingBox).sorted { $0.height > $1.height }.prefix(2).map { $0 }, weight: 0.2, name: "person", smallest: 0.03) }
             }
         }
         return out

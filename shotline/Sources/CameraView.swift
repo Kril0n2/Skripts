@@ -10,6 +10,7 @@ struct CameraView: View {
     @AppStorage("suggest") private var suggest = true
     @AppStorage("review") private var review = true
     @AppStorage("wide") private var wide = true
+    @AppStorage("moves") private var moves = true
     @State private var pose: String?
     @State private var picked: PhotosPickerItem?
     @State private var picking = false
@@ -112,6 +113,7 @@ struct CameraView: View {
                 Toggle("Grid and level", isOn: $grid)
                 Toggle("Find shots automatically", isOn: $suggest)
                 Toggle("Zoom out to scan", isOn: $wide)
+                Toggle("Suggest where to stand", isOn: $moves)
                 Toggle("Open photos after taking them", isOn: $review)
                 Button("Edit a photo", systemImage: "photo") { picking = true }
             } label: { Image(systemName: "ellipsis").frame(width: 28, height: 28) }
@@ -214,7 +216,7 @@ struct CameraView: View {
             }
             .overlay { if camera.phase == .scanning { ScanSweep(); SpottedBoxes(things: camera.spotted) } }
             .overlay { FramingOverlay(phase: camera.phase, box: camera.box,
-                                      shot: camera.shots.indices.contains(camera.shotIndex) ? camera.shots[camera.shotIndex] : nil) }
+                                      shot: camera.shots.indices.contains(camera.shotIndex) ? camera.shots[camera.shotIndex] : nil, showsMove: moves) }
             .overlay {
                 if let n = camera.countdown {
                     Text("\(n)").font(.system(size: 110, weight: .bold)).foregroundStyle(.white).shadow(radius: 8)
@@ -415,6 +417,7 @@ private struct FramingOverlay: View {
     let phase: CameraModel.Phase
     let box: CGRect?
     let shot: BestShot.Result?
+    var showsMove = true
 
     /// Under the box; above or inside it when there's no room, clear of the "Shot 1 of 3" button.
     private func captionY(_ box: CGRect, in height: CGFloat) -> CGFloat {
@@ -457,6 +460,15 @@ private struct FramingOverlay: View {
                 .background(.black.opacity(0.6), in: .capsule)
                 .fixedSize()
                 .position(x: middle.x, y: 34)
+            }
+            if showsMove, phase == .guiding || phase == .framed, let move = shot?.move, !move.isEmpty {
+                Label(move + ", then tap ✦", systemImage: "figure.walk")
+                    .font(.caption.weight(.semibold)).lineLimit(1).minimumScaleFactor(0.8)
+                    .foregroundStyle(.black)
+                    .padding(.horizontal, 12).padding(.vertical, 7)
+                    .background(.white.opacity(0.9), in: .capsule)
+                    .frame(maxWidth: geo.size.width - 16)
+                    .position(x: middle.x, y: phase == .framed ? 72 : 26)
             }
             if let box {
                 RoundedRectangle(cornerRadius: min(12, box.width / 4))

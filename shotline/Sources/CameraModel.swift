@@ -116,7 +116,7 @@ final class CameraModel: NSObject, ObservableObject {
         tilt.onMove = { [weak self] in self?.phoneMoved($0, for: $1, aim: $2) }
     }
 
-    private struct Scan { let visible: CGRect, aspect: CGFloat, zoomRoom: CGFloat }
+    private struct Scan { let visible: CGRect, aspect: CGFloat, zoomRoom: CGFloat, pitch: Double? }
 
     // MARK: Session
 
@@ -295,11 +295,12 @@ final class CameraModel: NSObject, ObservableObject {
         hint = "Scanning the scene… hold steady"
         let scan = Scan(
             visible: Geometry.normalizedRect(view: CGRect(origin: .zero, size: previewSize), source: sourceSize, view: previewSize),
-            aspect: ratio.value, zoomRoom: zoomLimits.upperBound / startZoom)
+            aspect: ratio.value, zoomRoom: zoomLimits.upperBound / startZoom,
+            pitch: tilt.pitch.map { position == .front ? -$0 : $0 })
         // Let a zoom-out finish before looking.
         videoQueue.asyncAfter(deadline: .now() + (zoomingOut ? 1.2 : 0.1)) {
             #if targetEnvironment(simulator)
-            let result = BestShot.find(in: Demo.image, visible: scan.visible, aspect: scan.aspect, zoomRoom: scan.zoomRoom, progress: self.report, spotted: self.show)
+            let result = BestShot.find(in: Demo.image, visible: scan.visible, aspect: scan.aspect, zoomRoom: scan.zoomRoom, pitch: scan.pitch, progress: self.report, spotted: self.show)
             DispatchQueue.main.async { self.found(result) }
             #else
             self.scan = scan
@@ -653,7 +654,7 @@ extension CameraModel: AVCaptureVideoDataOutputSampleBufferDelegate {
             let id = scanID
             DispatchQueue.main.async { self.turn = Turn() }
             scanQueue.async {
-                let shots = BestShot.find(in: still, visible: scan.visible, aspect: scan.aspect, zoomRoom: scan.zoomRoom, progress: self.report, spotted: self.show)
+                let shots = BestShot.find(in: still, visible: scan.visible, aspect: scan.aspect, zoomRoom: scan.zoomRoom, pitch: scan.pitch, progress: self.report, spotted: self.show)
                 self.videoQueue.async { if id == self.scanID { DispatchQueue.main.async { self.found(shots) } } }
             }
         }
