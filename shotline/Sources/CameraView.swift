@@ -27,11 +27,35 @@ struct CameraView: View {
 
     private var isFree: Bool { camera.phase == .idle || camera.phase == .framed }
 
+    private var hint: String {
+        camera.isPromising && camera.hint == CameraModel.idleHint ? "There's a good shot here. Tap ✦" : camera.hint
+    }
+
+    private var switches: [Bool] { [suggest, review, wide, three, glances] }
+
+    private func applySwitches() {
+        camera.findsShots = suggest
+        camera.opensPhoto = review
+        camera.scansWide = wide
+        camera.takesThree = three
+        camera.glances = glances
+    }
+
+    // In two parts: the compiler gives up on one long chain.
     var body: some View {
+        screen
+            .onAppear { applySwitches(); camera.start(); showDemo() }
+            .onChange(of: switches) { applySwitches() }
+            .confirmationDialog("Forget your thumbs up and down?", isPresented: $confirmForget, titleVisibility: .visible) {
+                Button("Forget \(tastes.taste.ratings.count) ratings", role: .destructive) { tastes.forget() }
+            }
+    }
+
+    private var screen: some View {
         VStack(spacing: 0) {
             topBar
             preview
-            Text(camera.isPromising && camera.hint == CameraModel.idleHint ? "There's a good shot here. Tap ✦" : camera.hint)
+            Text(hint)
                 .font(.footnote.weight(.medium))
                 .foregroundStyle(camera.phase == .idle ? Color.secondary : camera.phase == .framed ? .green : .accent)
                 .padding(.top, 10)
@@ -40,16 +64,6 @@ struct CameraView: View {
             bottomBar
         }
         .background(.black)
-        .onAppear { camera.findsShots = suggest; camera.opensPhoto = review; camera.scansWide = wide
-            camera.takesThree = three; camera.glances = glances; camera.start(); showDemo() }
-        .onChange(of: suggest) { camera.findsShots = suggest }
-        .onChange(of: three) { camera.takesThree = three }
-        .onChange(of: glances) { camera.glances = glances }
-        .confirmationDialog("Forget your thumbs up and down?", isPresented: $confirmForget, titleVisibility: .visible) {
-            Button("Forget \(tastes.taste.ratings.count) ratings", role: .destructive) { tastes.forget() }
-        }
-        .onChange(of: wide) { camera.scansWide = wide }
-        .onChange(of: review) { camera.opensPhoto = review }
         .onChange(of: scenePhase) {
             if scenePhase == .active, camera.editing == nil { camera.start() }
             if scenePhase == .background { camera.stop() }
