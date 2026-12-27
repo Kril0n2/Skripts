@@ -39,8 +39,14 @@ jobs:
           for n in hoovertowernight golden_gate; do
             curl -fsSL --retry 3 -o photos/$n.jpg https://raw.githubusercontent.com/jcjohnson/neural-style/master/examples/inputs/$n.jpg
           done
-          swiftc -O -swift-version 5 -target arm64-apple-macosx15.0 Sources/{Geometry,Renderer,Beauty,BestShot}.swift Tools/main.swift -o judge
+          swiftc -O -swift-version 5 -target arm64-apple-macosx15.0 Sources/{Geometry,Renderer,Beauty,BestShot,Taste,BestFrame}.swift Tools/main.swift -o judge
           printf '%s\0' photos/* | xargs -0 -n 1 -P 3 ./judge
+          # Rate night views up and plain daylight down: other night views should then score highest.
+          ./judge --taste photos/tar7.png photos/tar24.png -- photos/k13.png photos/horses.jpg photos/park.jpg -- photos/hoovertowernight.jpg photos/in38.png photos/k16.png photos/kite.jpg photos/k22.png photos/eagle.jpg
+          # Ordinary, unremarkable views, for telling when the ✦ button should not glow.
+          mkdir plain
+          for n in 14 25 26 27 28 35 59 21; do curl -fsSL --retry 3 -o plain/plain$n.png https://raw.githubusercontent.com/luanfujun/deep-photo-styletransfer/master/examples/input/in$n.png; done
+          printf '%s\0' plain/* | xargs -0 -n 1 -P 3 ./judge | grep glance
   build:
     if: ${{ !contains(github.event.head_commit.message, '[judge only]') }}
     runs-on: ${{ matrix.os }}

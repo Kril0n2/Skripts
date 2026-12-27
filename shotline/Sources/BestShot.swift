@@ -23,7 +23,7 @@ enum BestShot {
     /// Up to three different shots, best first. Rects are normalized with a top-left origin.
     /// `visible` is the part of the image on screen, `aspect` is width / height of the photo,
     /// `zoomRoom` is how much further the camera can zoom, `pitch` how many degrees it points up (or down, below zero).
-    static func find(in image: CIImage, visible: CGRect, aspect: CGFloat, zoomRoom: CGFloat, pitch: Double? = nil, budget: TimeInterval = 8,
+    static func find(in image: CIImage, visible: CGRect, aspect: CGFloat, zoomRoom: CGFloat, pitch: Double? = nil, taste: Taste = Taste(), budget: TimeInterval = 8,
                      progress: (String) -> Void = { _ in }, spotted: ([Spotted]) -> Void = { _ in }) -> [Result] {
         let start = Date()
         let size = image.extent.size
@@ -54,8 +54,13 @@ enum BestShot {
             if let lines, follows(lines.point, in: scaled(crop, by: unit)) { score += 0.2 * lines.strength }
             return score
         }
+        // Compared with the whole view, so ratings only say which part of it to pick.
+        let liking = taste.ratings.isEmpty ? 0 : 0.5 * taste.trust, usual = liking > 0 ? taste.score(Taste.look(of: cut(area, from: image))) : 0
         func judged(_ crop: CGRect, _ rules: Double) -> Scored {
-            Scored(crop: crop, score: rules + beauty * appeal(of: cut(crop, from: image)))
+            let picture = Renderer.thumbnail(cut(crop, from: image), longSide: 384)
+            var score = rules + beauty * appeal(of: picture)
+            if liking > 0 { score += liking * min(max(2 * (taste.score(Taste.look(of: picture)) - usual), -1), 1) }
+            return Scored(crop: crop, score: score)
         }
         func timeLeft(_ share: Double) -> Bool { Date().timeIntervalSince(start) < budget * share }
 
@@ -89,8 +94,8 @@ enum BestShot {
                     let center = CGPoint(x: from.midX + dx * step * from.width, y: from.midY + dy * step * from.height)
                     let crop = fitted(width: from.width * (1 + grow * step), center: center, in: area, aspect: aspect, minWidth: minWidth)
                     let r = rules(crop)
-                    // The model can add at most `beauty`, so skip what cannot win.
-                    guard r + beauty > finalists[i].score else { continue }
+                    // The model and the ratings can only add so much, so skip what cannot win.
+                    guard r + beauty + liking > finalists[i].score else { continue }
                     let tried = judged(crop, r)
                     if tried.score > finalists[i].score { finalists[i] = tried }
                 }
@@ -259,6 +264,21 @@ enum BestShot {
         let whole = CGRect(origin: .zero, size: image.extent.size)
         guard let thing = thing(in: cut(near.intersection(whole), from: image)) else { return nil }
         return capitalized("\(subject.color) \(thing)")
+    }
+
+    /// A quick look while nothing is being framed: how good the best of a few likely shots is.
+    static func glance(at image: CIImage) -> Double {
+        let eye = VNGenerateAttentionBasedSaliencyImageRequest()
+        try? VNImageRequestHandler(ciImage: image).perform([eye])
+        let pixels = Pixels(image), size = image.extent.size, area = CGRect(origin: .zero, size: size), aspect = size.width / size.height
+        let spot = eye.results?.first?.salientObjects?.first.map { scaled(Geometry.flipped($0.boundingBox), by: size) }
+        let center = spot.map { CGPoint(x: $0.midX, y: $0.midY) } ?? CGPoint(x: area.midX, y: area.midY)
+        var crops = [area]
+        for share in [0.7, 0.45] as [CGFloat] {
+            crops.append(fitted(width: size.width * share, center: center, in: area, aspect: aspect, minWidth: 1))
+        }
+        let unit = CGSize(width: 1 / size.width, height: 1 / size.height)
+        return crops.map { 1.2 * appeal(of: cut($0, from: image)) + pixels.light(in: scaled($0, by: unit)).score }.max() ?? 0
     }
 
     /// The most specific clear label that isn't a backdrop, or nil.

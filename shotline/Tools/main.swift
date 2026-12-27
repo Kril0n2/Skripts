@@ -3,6 +3,16 @@ import CoreImage
 import Foundation
 import Vision
 
+// `--taste liked... -- disliked... -- others...` shows how the others score once the first two groups are rated.
+if CommandLine.arguments.dropFirst().first == "--taste" {
+    let groups = CommandLine.arguments.dropFirst(2).split(separator: "--", omittingEmptySubsequences: false).map { $0.map { path in
+        (name: URL(filePath: path).lastPathComponent, look: (try? Data(contentsOf: URL(filePath: path))).flatMap(Renderer.load).map(Taste.look) ?? [])
+    } }
+    let taste = Taste(ratings: groups[0].map { Taste.Rating(id: UUID(), liked: true, look: $0.look) } + groups[1].map { Taste.Rating(id: UUID(), liked: false, look: $0.look) })
+    for x in groups[2] { print("BESTSHOT  taste \(x.name) \(taste.score(x.look))") }
+    exit(0)
+}
+
 for path in CommandLine.arguments.dropFirst() {
     let url = URL(filePath: path), name = url.lastPathComponent
     guard let image = (try? Data(contentsOf: url)).flatMap(Renderer.load) else { print("BESTSHOT cannot read \(name)"); continue }
@@ -15,6 +25,9 @@ for path in CommandLine.arguments.dropFirst() {
         let c = r.crop, a = r.anchor
         print("BESTSHOT \(name) \(c.minX) \(c.minY) \(c.width) \(c.height) anchor \(a.minX) \(a.minY) \(a.width) \(a.height) #\(i + 1) score \(r.score)")
     }
+    print("BESTSHOT  \(name) glance \(BestShot.glance(at: Renderer.thumbnail(image, longSide: 640)))")
+    let soft = image.clampedToExtent().applyingGaussianBlur(sigma: 2).cropped(to: image.extent)
+    if let a = Renderer.encode(soft, Edits()), let b = Renderer.encode(image, Edits()) { print("BESTSHOT  \(name) sharpest of blurred, real, blurred: \(BestFrame.pick([a, b, a]))") }
     let px = Pixels(image)
     print("BESTSHOT  \(name) pops \(px.pops())")
     print("BESTSHOT  \(name) lines \(String(describing: px.leadingLines()))")

@@ -336,4 +336,41 @@ final class ShotlineTests: XCTestCase {
         XCTAssertFalse(has(CGRect(x: 100, y: 100, width: 90, height: 220)))
         XCTAssertFalse(has(CGRect(x: 2, y: 250, width: 10, height: 25)))
     }
+
+    func testTasteLeansTowardsWhatIsLiked() {
+        func rating(_ liked: Bool, _ look: [Float]) -> Taste.Rating { Taste.Rating(id: UUID(), liked: liked, look: look) }
+        var taste = Taste(ratings: [rating(true, [1, 0, 0]), rating(false, [0, 1, 0])])
+        XCTAssertGreaterThan(taste.score([0.8, 0.6, 0]), 0)
+        XCTAssertLessThan(taste.score([0.6, 0.8, 0]), 0)
+        XCTAssertEqual(Taste().score([1, 0, 0]), 0)
+        let before = taste.trust
+        taste.ratings.append(rating(true, [0, 0, 1]))
+        XCTAssertGreaterThan(taste.trust, before)
+        XCTAssertGreaterThan(taste.score([0, 0, 1]), 0.4)
+    }
+
+    func testRatingsAreKeptChangedAndForgotten() {
+        let file = URL.temporaryDirectory.appending(path: UUID().uuidString), id = UUID()
+        defer { try? FileManager.default.removeItem(at: file) }
+        let store = TasteStore(file: file)
+        store.add(Taste.Rating(id: id, liked: true, look: [1, 0]))
+        XCTAssertEqual(TasteStore(file: file).liked(id), true)
+        store.rate(id, gray, liked: false)
+        XCTAssertEqual(TasteStore(file: file).liked(id), false)
+        store.rate(id, gray, liked: nil)
+        XCTAssertNil(TasteStore(file: file).liked(id))
+        store.add(Taste.Rating(id: id, liked: true, look: [1, 0]))
+        store.forget()
+        XCTAssertTrue(TasteStore(file: file).taste.ratings.isEmpty)
+    }
+
+    func testTheBestOfThreeIsSharpWithOpenEyes() {
+        XCTAssertEqual(BestFrame.choose(sharp: [5, 9, 6], faces: [0, 0, 0], eyes: [0, 0, 0]), 1)
+        // A blink loses to a slightly softer photo.
+        XCTAssertEqual(BestFrame.choose(sharp: [10, 8.5, 5], faces: [0.5, 0.5, 0.5], eyes: [0.08, 0.3, 0.3]), 1)
+        XCTAssertEqual(BestFrame.choose(sharp: [7, 7, 7], faces: [0, 0, 0], eyes: [0, 0, 0]), 0)
+        let checks = CIFilter(name: "CICheckerboardGenerator", parameters: ["inputWidth": 9])!.outputImage!.cropped(to: CGRect(x: 0, y: 0, width: 300, height: 400))
+        let soft = checks.clampedToExtent().applyingGaussianBlur(sigma: 3).cropped(to: checks.extent)
+        XCTAssertGreaterThan(BestFrame.sharpness(of: checks), 2 * BestFrame.sharpness(of: soft))
+    }
 }

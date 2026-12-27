@@ -3,6 +3,7 @@ import SwiftUI
 struct EditorView: View {
     let image: CIImage
     let isSaved: Bool        // the starting version is already in Photos
+    let id: UUID
 
     private enum Tab: String, CaseIterable { case looks = "Looks", adjust = "Adjust", effects = "Effects", frames = "Frames" }
     private struct Control: Identifiable {
@@ -42,10 +43,13 @@ struct EditorView: View {
     @State private var saving = false
     @State private var confirmClose = false
     @State private var problem: String?
+    @State private var liked: Bool?
 
-    init(image: CIImage, edits start: Edits, isSaved: Bool = false) {
+    init(image: CIImage, edits start: Edits, isSaved: Bool = false, id: UUID = UUID()) {
         self.image = image
         self.isSaved = isSaved
+        self.id = id
+        _liked = State(initialValue: TasteStore.shared.liked(id))
         #if targetEnvironment(simulator)
         if Demo.screen == "adjust" { _tab = State(initialValue: .adjust) }
         if Demo.screen == "effects" { _tab = State(initialValue: .effects) }
@@ -67,6 +71,7 @@ struct EditorView: View {
             }
             .contentShape(.rect)
             .gesture(DragGesture(minimumDistance: 0).updating($comparing) { _, on, _ in on = true })
+            .overlay(alignment: .bottomTrailing) { rating }
             .padding(.horizontal, 16)
             tabs
             panel.frame(height: 150)
@@ -85,6 +90,29 @@ struct EditorView: View {
     }
 
     // MARK: Pieces
+
+    /// Teaches ✦ what to look for. Tapping the same thumb again takes it back.
+    private var rating: some View {
+        VStack(spacing: 8) {
+            ForEach([true, false], id: \.self) { up in
+                Button {
+                    liked = liked == up ? nil : up
+                    TasteStore.shared.rate(id, image, liked: liked)
+                } label: {
+                    Image(systemName: up ? "hand.thumbsup" : "hand.thumbsdown").symbolVariant(liked == up ? .fill : .none)
+                        .font(.body.weight(.semibold))
+                        .foregroundStyle(liked == up ? .accent : .white)
+                        .frame(width: 44, height: 44)
+                        .background(.black.opacity(0.55), in: .circle)
+                }
+                .accessibilityLabel(up ? "More like this" : "Less like this")
+                .accessibilityAddTraits(liked == up ? .isSelected : [])
+            }
+        }
+        .buttonStyle(.plain)
+        .padding(8)
+        .sensoryFeedback(.selection, trigger: liked)
+    }
 
     private var tabs: some View {
         HStack(spacing: 2) {

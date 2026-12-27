@@ -5,12 +5,16 @@ import SwiftUI
 
 struct CameraView: View {
     @StateObject private var camera = CameraModel()
+    @ObservedObject private var tastes = TasteStore.shared
     @Environment(\.scenePhase) private var scenePhase
     @AppStorage("grid") private var grid = true
     @AppStorage("suggest") private var suggest = true
     @AppStorage("review") private var review = true
     @AppStorage("wide") private var wide = true
     @AppStorage("moves") private var moves = true
+    @AppStorage("three") private var three = true
+    @AppStorage("glances") private var glances = true
+    @State private var confirmForget = false
     @State private var pose: String?
     @State private var picked: PhotosPickerItem?
     @State private var picking = false
@@ -27,7 +31,7 @@ struct CameraView: View {
         VStack(spacing: 0) {
             topBar
             preview
-            Text(camera.hint)
+            Text(camera.isPromising && camera.hint == CameraModel.idleHint ? "There's a good shot here. Tap ✦" : camera.hint)
                 .font(.footnote.weight(.medium))
                 .foregroundStyle(camera.phase == .idle ? Color.secondary : camera.phase == .framed ? .green : .accent)
                 .padding(.top, 10)
@@ -36,8 +40,14 @@ struct CameraView: View {
             bottomBar
         }
         .background(.black)
-        .onAppear { camera.findsShots = suggest; camera.opensPhoto = review; camera.scansWide = wide; camera.start(); showDemo() }
+        .onAppear { camera.findsShots = suggest; camera.opensPhoto = review; camera.scansWide = wide
+            camera.takesThree = three; camera.glances = glances; camera.start(); showDemo() }
         .onChange(of: suggest) { camera.findsShots = suggest }
+        .onChange(of: three) { camera.takesThree = three }
+        .onChange(of: glances) { camera.glances = glances }
+        .confirmationDialog("Forget your thumbs up and down?", isPresented: $confirmForget, titleVisibility: .visible) {
+            Button("Forget \(tastes.taste.ratings.count) ratings", role: .destructive) { tastes.forget() }
+        }
         .onChange(of: wide) { camera.scansWide = wide }
         .onChange(of: review) { camera.opensPhoto = review }
         .onChange(of: scenePhase) {
@@ -58,7 +68,7 @@ struct CameraView: View {
         }
         .photosPicker(isPresented: $picking, selection: $picked, matching: .images)
         .fullScreenCover(item: $camera.editing, onDismiss: { camera.start() }) { shot in
-            EditorView(image: shot.image, edits: shot.edits, isSaved: shot.isSaved)
+            EditorView(image: shot.image, edits: shot.edits, isSaved: shot.isSaved, id: shot.id)
         }
         .onCameraCaptureEvent { event in if event.phase == .ended { camera.shutter() } }
         .sensoryFeedback(trigger: camera.phase) { _, new in
@@ -113,9 +123,14 @@ struct CameraView: View {
                 Toggle("Grid and level", isOn: $grid)
                 Toggle("Find shots automatically", isOn: $suggest)
                 Toggle("Zoom out to scan", isOn: $wide)
+                Toggle("Glow when there's a good shot", isOn: $glances)
+                Toggle("Take 3 and keep the best", isOn: $three)
                 Toggle("Suggest where to stand", isOn: $moves)
                 Toggle("Open photos after taking them", isOn: $review)
                 Button("Edit a photo", systemImage: "photo") { picking = true }
+                if !tastes.taste.ratings.isEmpty {
+                    Button("Forget my \(tastes.taste.ratings.count) ratings", systemImage: "trash", role: .destructive) { confirmForget = true }
+                }
             } label: { Image(systemName: "ellipsis").frame(width: 28, height: 28) }
             .accessibilityLabel("More")
         }
@@ -188,6 +203,7 @@ struct CameraView: View {
                 .foregroundStyle(active ? .white : .accent)
                 .frame(width: 56, height: 56)
                 .background(active ? Color.white.opacity(0.12) : .accent.opacity(0.16), in: .circle)
+                .background { if camera.isPromising, !active { Glow() } }
         }
         .accessibilityLabel(active ? "Cancel" : "Find the best shot")
     }
@@ -209,7 +225,7 @@ struct CameraView: View {
             .overlay {
                 if camera.isCapturing {
                     Color.black.opacity(0.5)
-                    HStack(spacing: 8) { ProgressView(); Text("Developing").font(.footnote.weight(.semibold)) }
+                    HStack(spacing: 8) { ProgressView(); Text(camera.isExposing ? "Hold still" : "Developing").font(.footnote.weight(.semibold)) }
                         .padding(.horizontal, 16).padding(.vertical, 10)
                         .background(.black.opacity(0.7), in: .capsule)
                 }
@@ -351,6 +367,19 @@ private struct Grid3: Shape {
                 p.move(to: CGPoint(x: 0, y: y)); p.addLine(to: CGPoint(x: r.width, y: y))
             }
         }
+    }
+}
+
+/// A soft pulse behind the ✦ button.
+private struct Glow: View {
+    @State private var bright = false
+
+    var body: some View {
+        Circle().fill(.accent).blur(radius: 14)
+            .opacity(bright ? 0.75 : 0.3).scaleEffect(bright ? 1.25 : 1)
+            .onAppear { withAnimation(.easeInOut(duration: 0.9).repeatForever(autoreverses: true)) { bright = true } }
+            .transition(.opacity)
+            .accessibilityHidden(true)
     }
 }
 

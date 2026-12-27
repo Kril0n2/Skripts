@@ -51,8 +51,11 @@ final class CameraModel: NSObject, ObservableObject {
     @Published var last: Shot?
     @Published var thumbnail: UIImage? = UIImage(contentsOfFile: CameraModel.thumbnailURL.path)
     @Published var isCapturing = false
+    @Published var isExposing = false        // still taking pictures, so hold still
+    @Published var isPromising = false       // there's a good shot somewhere in view
 
     static let idleHint = "Tap ✦ to find the best shot"
+    static let goodGlance = 0.95
     static let sizingHint = "Size the frame. It locks when you let go."
 
     static let thumbnailURL = URL.cachesDirectory.appending(path: "last.jpg")
@@ -63,6 +66,8 @@ final class CameraModel: NSObject, ObservableObject {
     var previewSize = CGSize.zero
     var findsShots = true
     var scansWide = true                     // zoom all the way out first, to see the most
+    var takesThree = true                    // take three photos and keep the best
+    var glances = true { didSet { if !glances { isPromising = false } } }   // look for good views while idle
     var opensPhoto = true                    // show each photo in the editor after taking it
 
     private let sessionQueue = DispatchQueue(label: "camera.session")
@@ -95,6 +100,9 @@ final class CameraModel: NSObject, ObservableObject {
     private var zoomObserver: NSKeyValueObservation?
     private var position = AVCaptureDevice.Position.back
     private var pending: [Int64: (photo: Data?, raw: Data?)] = [:]
+    private var burst: [(photo: Data?, raw: Data?)] = []
+    private var burstLeft = 0, exposuresLeft = 0
+    private var isGlancing = false, lastGlance = Date.distantPast
 
     // Session queue
     private var device: AVCaptureDevice?
@@ -104,6 +112,7 @@ final class CameraModel: NSObject, ObservableObject {
     private var trackRequest: VNTrackObjectRequest?
     private var trackHandler = VNSequenceRequestHandler()
     private var weakFrames = 0
+    private var glance = false
     private var tracking = 0                 // the trackID being followed
     private var scan: Scan?
     private var scanID = 0
@@ -116,7 +125,7 @@ final class CameraModel: NSObject, ObservableObject {
         tilt.onMove = { [weak self] in self?.phoneMoved($0, for: $1, aim: $2) }
     }
 
-    private struct Scan { let visible: CGRect, aspect: CGFloat, zoomRoom: CGFloat, pitch: Double? }
+    private struct Scan { let visible: CGRect, aspect: CGFloat, zoomRoom: CGFloat, pitch: Double?, taste: Taste }
 
     // MARK: Session
 
@@ -290,17 +299,18 @@ final class CameraModel: NSObject, ObservableObject {
         stopTracking()
         guard findsShots, previewSize.width > 0 else { beginSizing(); return }
         phase = .scanning
+        isPromising = false
         turn = Turn()
         scanCount += 1
         hint = "Scanning the scene… hold steady"
         let scan = Scan(
             visible: Geometry.normalizedRect(view: CGRect(origin: .zero, size: previewSize), source: sourceSize, view: previewSize),
             aspect: ratio.value, zoomRoom: zoomLimits.upperBound / startZoom,
-            pitch: tilt.pitch.map { position == .front ? -$0 : $0 })
+            pitch: tilt.pitch.map { position == .front ? -$0 : $0 }, taste: TasteStore.shared.taste)
         // Let a zoom-out finish before looking.
         videoQueue.asyncAfter(deadline: .now() + (zoomingOut ? 1.2 : 0.1)) {
             #if targetEnvironment(simulator)
-            let result = BestShot.find(in: Demo.image, visible: scan.visible, aspect: scan.aspect, zoomRoom: scan.zoomRoom, pitch: scan.pitch, progress: self.report, spotted: self.show)
+            let result = BestShot.find(in: Demo.image, visible: scan.visible, aspect: scan.aspect, zoomRoom: scan.zoomRoom, pitch: scan.pitch, taste: scan.taste, progress: self.report, spotted: self.show)
             DispatchQueue.main.async { self.found(result) }
             #else
             self.scan = scan
@@ -440,6 +450,25 @@ final class CameraModel: NSObject, ObservableObject {
             placeBox(speed: speed, time: time)
         }
         pointed(aim)
+        // The view has changed, so what was seen no longer counts.
+        if isPromising, speed > 1.5 || phase != .idle { isPromising = false }
+        if phase == .idle, glances, !isGlancing, speed < 0.5, Date().timeIntervalSince(lastGlance) > 1.2, !isCapturing, editing == nil { takeGlance() }
+    }
+
+    /// Checks one frame for a good shot, unless the phone is hot or saving power.
+    private func takeGlance() {
+        let info = ProcessInfo.processInfo
+        lastGlance = Date()
+        guard !info.isLowPowerModeEnabled, info.thermalState == .nominal || info.thermalState == .fair else { isPromising = false; return }
+        isGlancing = true
+        videoQueue.async { self.glance = true }
+    }
+
+    private func glanced(_ score: Double) {
+        isGlancing = false
+        lastGlance = Date()
+        // Harder to turn on than to keep on, so it doesn't flicker.
+        isPromising = phase == .idle && glances && score > (isPromising ? Self.goodGlance - 0.15 : Self.goodGlance)
     }
 
     private func placeBox(speed: Double, time: Double) {
@@ -540,28 +569,36 @@ final class CameraModel: NSObject, ObservableObject {
         photoQueue.async { self.process(data, raw: nil) }
         #else
         isCapturing = true
+        isExposing = true
+        // Three flashes in a row would annoy everyone.
+        let count = takesThree && flash == .off ? 3 : 1
+        burst = []
+        burstLeft = count
+        exposuresLeft = count
         let angle = rotation?.videoRotationAngleForHorizonLevelCapture ?? 90
         let flash = flash
         sessionQueue.async {
             guard self.session.isRunning, let c = self.photoOutput.connection(with: .video) else {
-                DispatchQueue.main.async { self.isCapturing = false }
+                DispatchQueue.main.async { self.isCapturing = false; self.isExposing = false }
                 return
             }
             if c.isVideoRotationAngleSupported(angle) { c.videoRotationAngle = angle }
             // ProRAW comes with a normal photo alongside, which the enhanced copy is made from.
             let proRAW = self.wantsRaw ? self.photoOutput.availableRawPhotoPixelFormatTypes.first(where: AVCapturePhotoOutput.isAppleProRAWPixelFormat) : nil
             let codec: AVVideoCodecType = self.photoOutput.availablePhotoCodecTypes.contains(.hevc) ? .hevc : .jpeg
-            let settings = proRAW.map { AVCapturePhotoSettings(rawPixelFormatType: $0, processedFormat: [AVVideoCodecKey: codec]) }
-                ?? AVCapturePhotoSettings()
-            settings.photoQualityPrioritization = .quality
-            if self.photoOutput.supportedFlashModes.contains(flash) { settings.flashMode = flash }
-            self.photoOutput.capturePhoto(with: settings, delegate: self)
+            for _ in 0..<count {
+                let settings = proRAW.map { AVCapturePhotoSettings(rawPixelFormatType: $0, processedFormat: [AVVideoCodecKey: codec]) }
+                    ?? AVCapturePhotoSettings()
+                settings.photoQualityPrioritization = .quality
+                if self.photoOutput.supportedFlashModes.contains(flash) { settings.flashMode = flash }
+                self.photoOutput.capturePhoto(with: settings, delegate: self)
+            }
         }
         #endif
     }
 
     /// Runs on `photoQueue`: saves the untouched photo and an enhanced copy.
-    private func process(_ data: Data?, raw: Data?) {
+    private func process(_ data: Data?, raw: Data?, of count: Int = 1) {
         guard let data, let whole = Renderer.load(data) else {
             DispatchQueue.main.async { self.finish(nil, hint: "That photo failed. Try again.") }
             return
@@ -585,7 +622,7 @@ final class CameraModel: NSObject, ObservableObject {
             do {
                 try await PhotoSaver.save([original, enhanced].compactMap { $0 }, raw: raw)
                 shot.isSaved = true
-                self.finish(shot, hint: raw == nil ? "Saved the original and an enhanced copy" : "Saved the RAW and an enhanced copy")
+                self.finish(shot, hint: (raw == nil ? "Saved the original and an enhanced copy" : "Saved the RAW and an enhanced copy") + (count > 1 ? ", best of \(count)" : ""))
             } catch { self.finish(shot, hint: error.localizedDescription) }
         }
     }
@@ -627,14 +664,30 @@ extension CameraModel: AVCapturePhotoCaptureDelegate {
         }
     }
 
+    func photoOutput(_ output: AVCapturePhotoOutput, didCapturePhotoFor resolvedSettings: AVCaptureResolvedPhotoSettings) {
+        DispatchQueue.main.async {
+            self.exposuresLeft -= 1
+            if self.exposuresLeft <= 0 { self.isExposing = false }
+        }
+    }
+
     /// Comes last, once the RAW file and the normal photo have both arrived.
     func photoOutput(_ output: AVCapturePhotoOutput, didFinishCaptureFor settings: AVCaptureResolvedPhotoSettings, error: Error?) {
         let id = settings.uniqueID
         DispatchQueue.main.async {
-            let files = self.pending.removeValue(forKey: id)
+            if let files = self.pending.removeValue(forKey: id), files.photo != nil { self.burst.append(files) }
+            self.burstLeft -= 1
+            guard self.burstLeft <= 0 else { return }
+            self.isExposing = false
+            let taken = self.burst
+            self.burst = []
             // With the editor about to open, the camera waits; otherwise it's free for the next photo.
             if !self.opensPhoto { self.isCapturing = false }
-            self.photoQueue.async { self.process(files?.photo, raw: files?.raw) }
+            self.photoQueue.async {
+                guard !taken.isEmpty else { self.process(nil, raw: nil); return }
+                let best = taken[BestFrame.pick(taken.compactMap(\.photo))]
+                self.process(best.photo, raw: best.raw, of: taken.count)
+            }
         }
     }
 }
@@ -647,6 +700,14 @@ extension CameraModel: AVCaptureVideoDataOutputSampleBufferDelegate {
             lastSourceSize = size
             DispatchQueue.main.async { self.sourceSize = size }
         }
+        if glance {
+            glance = false
+            let small = Renderer.thumbnail(CIImage(cvPixelBuffer: frame), longSide: 640)
+            scanQueue.async {
+                let score = BestShot.glance(at: small)
+                DispatchQueue.main.async { self.glanced(score) }
+            }
+        }
         if let scan {
             self.scan = nil
             // Search a copy on its own queue, so the camera never has to wait for it.
@@ -654,7 +715,7 @@ extension CameraModel: AVCaptureVideoDataOutputSampleBufferDelegate {
             let id = scanID
             DispatchQueue.main.async { self.turn = Turn() }
             scanQueue.async {
-                let shots = BestShot.find(in: still, visible: scan.visible, aspect: scan.aspect, zoomRoom: scan.zoomRoom, pitch: scan.pitch, progress: self.report, spotted: self.show)
+                let shots = BestShot.find(in: still, visible: scan.visible, aspect: scan.aspect, zoomRoom: scan.zoomRoom, pitch: scan.pitch, taste: scan.taste, progress: self.report, spotted: self.show)
                 self.videoQueue.async { if id == self.scanID { DispatchQueue.main.async { self.found(shots) } } }
             }
         }
