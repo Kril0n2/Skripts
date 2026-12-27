@@ -7,6 +7,9 @@ enum BestShot {
     /// Faces are never background: cutting one always costs, and more of them is a better group shot.
     static let faceWeight = 0.45
 
+    /// Something the scan recognised, for showing on screen. Normalized, top-left.
+    struct Spotted { var rect: CGRect; var name: String }
+
     struct Result {
         var crop: CGRect
         var anchor: CGRect   // the part worth tracking
@@ -27,15 +30,17 @@ enum BestShot {
     /// `visible` is the part of the image on screen, `aspect` is width / height of the photo,
     /// `zoomRoom` is how much further the camera can zoom.
     static func find(in image: CIImage, visible: CGRect, aspect: CGFloat, zoomRoom: CGFloat, budget: TimeInterval = 8,
-                     progress: (String) -> Void = { _ in }) -> [Result] {
+                     progress: (String) -> Void = { _ in }, spotted: ([Spotted]) -> Void = { _ in }) -> [Result] {
         let start = Date()
         let size = image.extent.size
         let area = scaled(visible.intersection(CGRect(x: 0, y: 0, width: 1, height: 1)), by: size)
-        progress("Looking around…")
+        progress("Scanning the scene…")
         let scene = look(at: image)
         let pixels = Pixels(image)
         let pops = pixels.pops().map { Subject(rect: $0.rect, weight: 0.3, color: $0.color) }
-        let found = distinct(scene.subjects + pops)
+        let everything = Array(distinct(scene.subjects + pops + closeUps(of: image, havePeople: scene.subjects.contains { $0.name == "person" })).prefix(12))
+        spotted(names(of: everything, in: image, size: size))
+        let found = everything
             .map { Subject(rect: scaled($0.rect, by: size), weight: $0.weight, name: $0.name, color: $0.color) }
             .filter { area.intersection($0.rect).width > 0 }
         // The most beautiful picture wins, whether or not there's anyone in it.
@@ -121,7 +126,7 @@ enum BestShot {
                           sees: sees,
                           why: reasons(crop: shot.crop, subject: inside, faces: faces, clipped: clipped, closeUp: closeUp,
                                        light: pixels.light(in: scaled(shot.crop, by: unit)), color: color),
-                          tip: color.isEmpty ? tip(for: Renderer.average(picture)) : "Let the \(color) stand out. Take the shot.")
+                          tip: faces == 0 && isCrowded(picture) ? "Wait for the crowd to thin out, then shoot." : color.isEmpty ? tip(for: Renderer.average(picture)) : "Let the \(color) stand out. Take the shot.")
         }
     }
 
@@ -166,6 +171,15 @@ enum BestShot {
         if r > b * 1.35 { return "Warm tones. Hold steady and shoot." }
         if b > r * 1.2 { return "Cool, clean tones. Hold steady and shoot." }
         return "Nice even light. Take the shot."
+    }
+
+    /// Several small figures in a picture that isn't about them.
+    private static func isCrowded(_ picture: CIImage) -> Bool {
+        let people = VNDetectHumanRectanglesRequest()
+        people.upperBodyOnly = false
+        try? VNImageRequestHandler(ciImage: Renderer.thumbnail(picture, longSide: 1200)).perform([people])
+        let heights = (people.results ?? []).map(\.boundingBox.height)
+        return heights.count >= 4 && heights.allSatisfy { $0 < 0.35 }
     }
 
     /// Names the people and pets that were actually detected: "Person & dog". Nil when there are none.
@@ -269,8 +283,9 @@ enum BestShot {
         }
         // Pairs, and everyone together, can be a better picture than any one of them.
         var groups: [CGRect] = []
-        for i in subjects.indices { for j in subjects.indices where j > i { groups.append(subjects[i].union(subjects[j])) } }
-        if subjects.count > 2 { groups.append(subjects.dropFirst().reduce(subjects[0]) { $0.union($1) }) }
+        let mainOnes = subjects.prefix(6)   // heaviest first
+        for i in mainOnes.indices { for j in mainOnes.indices where j > i { groups.append(mainOnes[i].union(mainOnes[j])) } }
+        if subjects.count > 2 { groups.append(mainOnes.dropFirst().reduce(mainOnes[0]) { $0.union($1) }) }
         for s in subjects + groups {
             for fill in [0.55, 0.75, 0.35] as [CGFloat] {
                 let w = max(s.width, s.height * aspect) / fill, h = w / aspect
@@ -328,7 +343,9 @@ enum BestShot {
                 if value > main { main = value; mainWeight = s.weight }
                 if s.weight >= faceWeight { faces += 1 }
             } else {
-                let cost = s.weight * min(1, inside * 2, (1 - inside) * 4)
+                // Slicing through something tiny in the background hardly shows.
+                let size = min(1, Double(max(s.rect.width / crop.width, s.rect.height / crop.height)) / 0.15)
+                let cost = s.weight * size * min(1, inside * 2, (1 - inside) * 4)
                 if !s.name.isEmpty { cutFaces += cost } else { cuts.append((cost, s.weight)) }
             }
         }
@@ -351,6 +368,49 @@ enum BestShot {
         let request = VNCalculateImageAestheticsScoresRequest()
         try? VNImageRequestHandler(ciImage: small).perform([request])
         return Double(request.results?.first?.overallScore ?? 0)
+    }
+
+    /// Looks again at nine overlapping parts of the view, to find what's too small or far away to notice in the whole.
+    private static func closeUps(of image: CIImage, havePeople: Bool) -> [Subject] {
+        var out: [Subject] = []
+        for y in [0, 0.25, 0.5] as [CGFloat] {
+            for x in [0, 0.25, 0.5] as [CGFloat] {
+                let tile = CGRect(x: x, y: y, width: 0.5, height: 0.5)
+                let part = Renderer.thumbnail(cut(scaled(tile, by: image.extent.size), from: image), longSide: 1200)
+                let objects = VNGenerateObjectnessBasedSaliencyImageRequest(), animals = VNRecognizeAnimalsRequest()
+                let people = VNDetectHumanRectanglesRequest()
+                people.upperBodyOnly = false
+                let handler = VNImageRequestHandler(ciImage: part)
+                for r in [objects, animals, people] as [VNRequest] { try? handler.perform([r]) }
+                func add(_ boxes: [CGRect], weight: Double, name: String = "") {
+                    for box in boxes {
+                        let r = Geometry.flipped(box)
+                        // Skip what fills the tile, and what its inner edges cut through.
+                        let isCut = (x > 0 && r.minX < 0.02) || (x < 0.5 && r.maxX > 0.98) || (y > 0 && r.minY < 0.02) || (y < 0.5 && r.maxY > 0.98)
+                        guard !isCut, r.width * r.height < 0.4, r.width > 0.04, r.height > 0.04 else { continue }
+                        out.append(Subject(rect: CGRect(x: x + r.minX / 2, y: y + r.minY / 2, width: r.width / 2, height: r.height / 2),
+                                           weight: weight, name: name))
+                    }
+                }
+                add(objects.results?.first?.salientObjects?.map(\.boundingBox) ?? [], weight: 0.22)
+                for a in animals.results ?? [] {
+                    add([a.boundingBox], weight: 0.3, name: pet(at: a.boundingBox, in: part) ?? a.labels.first?.identifier.lowercased() ?? "")
+                }
+                // Distant passers-by only matter when there's nobody nearer.
+                if !havePeople { add((people.results ?? []).map(\.boundingBox).sorted { $0.height > $1.height }.prefix(2).map { $0 }, weight: 0.2, name: "person") }
+            }
+        }
+        return out
+    }
+
+    private static func names(of subjects: [Subject], in image: CIImage, size: CGSize) -> [Spotted] {
+        var out: [Spotted] = []
+        for s in subjects where out.count < 5 {
+            let near = s.rect.insetBy(dx: -s.rect.width * 0.1, dy: -s.rect.height * 0.1).intersection(CGRect(x: 0, y: 0, width: 1, height: 1))
+            guard let name = s.name.isEmpty ? thing(in: cut(scaled(near, by: size), from: image)) : s.name else { continue }
+            out.append(Spotted(rect: s.rect, name: capitalized(name)))
+        }
+        return out
     }
 
     static func look(at image: CIImage) -> (subjects: [Subject], attention: Attention) {

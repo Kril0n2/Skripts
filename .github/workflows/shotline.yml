@@ -29,8 +29,10 @@ jobs:
             curl -fsSL --retry 3 -o photos/$n.jpg https://raw.githubusercontent.com/scikit-learn/scikit-learn/main/sklearn/datasets/images/$n.jpg
           done
           K=https://raw.githubusercontent.com/MohamedBakrAli/Kodak-Lossless-True-Color-Image-Suite/master/PhotoCD_PCD0992
-          for n in 13 14 16 19 21 22 24; do curl -fsSL --retry 3 -o photos/k$n.png $K/$n.png; done
+          for n in 08 11 13 14 16 19 21 22 24; do curl -fsSL --retry 3 -o photos/k$n.png $K/$n.png; done
           curl -fsSL --retry 3 -o photos/cats.png https://raw.githubusercontent.com/huggingface/transformers/main/tests/fixtures/tests_samples/COCO/000000039769.png
+          curl -fsSL --retry 3 -o photos/street.png https://raw.githubusercontent.com/open-mmlab/mmsegmentation/main/demo/demo.png
+          curl -fsSL --retry 3 -o photos/park.jpg https://raw.githubusercontent.com/open-mmlab/mmdetection/main/demo/demo.jpg
           swiftc -O -swift-version 5 -target arm64-apple-macosx15.0 Sources/{Geometry,Renderer,Beauty,BestShot}.swift Tools/main.swift -o judge
           printf '%s\0' photos/* | xargs -0 -n 1 -P 3 ./judge
   build:
@@ -78,10 +80,10 @@ jobs:
           xcrun simctl bootstatus "$SIM" -b
           xcrun simctl install "$SIM" build-sim/Build/Products/Debug-iphonesimulator/Shotline.app
           mkdir -p shots
-          for s in camera guide framed editor adjust effects; do
+          for s in camera scan guide framed editor adjust effects; do
             args=(); [ $s = camera ] || args=(-demo $s)
             xcrun simctl launch --terminate-running-process "$SIM" com.personal.Shotline "${args[@]}"
-            case $s in camera) sleep 8;; guide) sleep 18;; framed) sleep 22;; *) sleep 30;; esac
+            case $s in camera) sleep 8;; scan) sleep 6;; guide) sleep 18;; framed) sleep 22;; *) sleep 30;; esac
             xcrun simctl io "$SIM" screenshot shots/$s.png
           done
       - uses: actions/upload-artifact@v4

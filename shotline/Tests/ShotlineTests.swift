@@ -239,4 +239,13 @@ final class ShotlineTests: XCTestCase {
         XCTAssertFalse(Geometry.hasTurnedAway(from: aim(0), to: aim(4), zoom: 10))
         XCTAssertFalse(Geometry.hasTurnedAway(from: aim(20), to: aim(20), zoom: 8))
     }
+
+    func testATinyBackgroundFigureHardlyMattersWhenCut() {
+        let area = CGRect(x: 0, y: 0, width: 900, height: 1200), crop = CGRect(x: 200, y: 200, width: 450, height: 600)
+        func cut(_ height: CGFloat) -> Double {
+            BestShot.composition(crop, subjects: [BestShot.Subject(rect: CGRect(x: 640, y: 400, width: 20, height: height), weight: 0.3, name: "person")], area: area)
+        }
+        XCTAssertLessThan(cut(300), cut(20))
+        XCTAssertEqual(cut(20), BestShot.composition(crop, subjects: [], area: area), accuracy: 0.2)
+    }
 }

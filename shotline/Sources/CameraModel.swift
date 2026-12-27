@@ -30,6 +30,7 @@ final class CameraModel: NSObject, ObservableObject {
     @Published var box: CGRect?              // in preview points
     @Published var shots: [BestShot.Result] = []   // what ✦ found, best first
     @Published var shotIndex = 0
+    @Published var spotted: [BestShot.Spotted] = []   // what the scan can see, in preview points
     @Published var ratio = Ratio.classic
     @Published var flash = AVCaptureDevice.FlashMode.off
     @Published var timer = 0
@@ -61,6 +62,7 @@ final class CameraModel: NSObject, ObservableObject {
     let tilt = Tilt()
     var previewSize = CGSize.zero
     var findsShots = true
+    var scansWide = true                     // zoom all the way out first, to see the most
     var opensPhoto = true                    // show each photo in the editor after taking it
 
     private let sessionQueue = DispatchQueue(label: "camera.session")
@@ -266,22 +268,24 @@ final class CameraModel: NSObject, ObservableObject {
 
     /// The ✦ button: look for the best shot, or let the user draw one if that's switched off.
     func beginFraming() {
-        let zoomingOut = phase == .framed
-        let startZoom = zoomingOut ? zoomBeforeFraming : zoom
+        if phase != .framed { zoomBeforeFraming = zoom }
+        let startZoom = scansWide && findsShots ? min(zoomLimits.lowerBound, zoomBeforeFraming) : zoomBeforeFraming
+        let zoomingOut = abs(startZoom - zoom) > 0.01
         if zoomingOut { setZoom(startZoom, animated: true) }
         box = nil
+        spotted = []
         shots = []
         stopTracking()
         guard findsShots, previewSize.width > 0 else { beginSizing(); return }
         phase = .scanning
-        hint = "Looking around… hold steady"
+        hint = "Scanning the scene… hold steady"
         let scan = Scan(
             visible: Geometry.normalizedRect(view: CGRect(origin: .zero, size: previewSize), source: sourceSize, view: previewSize),
             aspect: ratio.value, zoomRoom: zoomLimits.upperBound / startZoom)
         // Let a zoom-out finish before looking.
         videoQueue.asyncAfter(deadline: .now() + (zoomingOut ? 1.2 : 0.1)) {
             #if targetEnvironment(simulator)
-            let result = BestShot.find(in: Demo.image, visible: scan.visible, aspect: scan.aspect, zoomRoom: scan.zoomRoom, progress: self.report)
+            let result = BestShot.find(in: Demo.image, visible: scan.visible, aspect: scan.aspect, zoomRoom: scan.zoomRoom, progress: self.report, spotted: self.show)
             DispatchQueue.main.async { self.found(result) }
             #else
             self.scan = scan
@@ -289,9 +293,21 @@ final class CameraModel: NSObject, ObservableObject {
         }
     }
 
+    /// Marks what the scan found for a moment, while it compares shots.
+    private func show(_ things: [BestShot.Spotted]) {
+        DispatchQueue.main.async {
+            guard self.phase == .scanning, !things.isEmpty else { return }
+            self.spotted = things.map {
+                BestShot.Spotted(rect: Geometry.viewRect(normalized: $0.rect, source: self.sourceSize, view: self.previewSize), name: $0.name)
+            }
+            self.hint = "Found \(things.count) \(things.count == 1 ? "subject" : "subjects")… hold steady"
+            DispatchQueue.main.asyncAfter(deadline: .now() + 3) { self.spotted = [] }
+        }
+    }
+
     /// Says what the search is doing right now.
     private func report(_ step: String) {
-        DispatchQueue.main.async { if self.phase == .scanning { self.hint = step + " hold steady" } }
+        DispatchQueue.main.async { if self.phase == .scanning, self.spotted.isEmpty { self.hint = step + " hold steady" } }
     }
 
     /// Drawing a box by hand also replaces a found shot.
@@ -338,7 +354,7 @@ final class CameraModel: NSObject, ObservableObject {
         box = crop
         trackOffset = CGSize(width: crop.midX - anchor.midX, height: crop.midY - anchor.midY)
         alignedFrames = 0
-        zoomBeforeFraming = zoom
+        spotted = []
         phase = .guiding
         hint = Geometry.direction(center: CGPoint(x: crop.midX, y: crop.midY), box: crop.size, view: previewSize)
         #if !targetEnvironment(simulator)
@@ -347,11 +363,12 @@ final class CameraModel: NSObject, ObservableObject {
     }
 
     func cancelFraming() {
-        if phase == .framed { setZoom(zoomBeforeFraming, animated: true) }
         endFraming(hint: Self.idleHint)
     }
 
     private func endFraming(hint: String) {
+        if phase != .idle, abs(zoom - zoomBeforeFraming) > 0.01 { setZoom(zoomBeforeFraming, animated: true) }
+        spotted = []
         phase = .idle
         box = nil
         self.hint = hint
@@ -549,7 +566,7 @@ extension CameraModel: AVCaptureVideoDataOutputSampleBufferDelegate {
             let still = Renderer.thumbnail(CIImage(cvPixelBuffer: frame), longSide: 2400)
             let id = scanID
             scanQueue.async {
-                let shots = BestShot.find(in: still, visible: scan.visible, aspect: scan.aspect, zoomRoom: scan.zoomRoom, progress: self.report)
+                let shots = BestShot.find(in: still, visible: scan.visible, aspect: scan.aspect, zoomRoom: scan.zoomRoom, progress: self.report, spotted: self.show)
                 self.videoQueue.async { if id == self.scanID { self.scanned = (still, shots) } }
             }
         }

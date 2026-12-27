@@ -8,7 +8,8 @@ for path in CommandLine.arguments.dropFirst() {
     guard let image = (try? Data(contentsOf: url)).flatMap(Renderer.load) else { print("BESTSHOT cannot read \(name)"); continue }
     let start = Date()
     let full = CGRect(x: 0, y: 0, width: 1, height: 1)
-    let shots = BestShot.find(in: image, visible: full, aspect: image.extent.width / image.extent.height, zoomRoom: 20, budget: 25)
+    let shots = BestShot.find(in: image, visible: full, aspect: image.extent.width / image.extent.height, zoomRoom: 20, budget: 25,
+                              spotted: { print("BESTSHOT  \(name) spotted \($0.map(\.name))") })
     let took = Date().timeIntervalSince(start)
     for (i, r) in shots.enumerated() {
         let c = r.crop, a = r.anchor

@@ -108,7 +108,7 @@ struct Pixels {
             }
         }
         guard let best = counts.max(by: { $0.value < $1.value }) else { return nil }
-        return Double(best.value) > 0.15 * Double((x1 - x0) * (y1 - y0)) ? best.key : nil
+        return Double(best.value) > 0.25 * Double((x1 - x0) * (y1 - y0)) ? best.key : nil
     }
 
     /// Nil for dull colours, and for green and light blue, which are usually leaves and sky.
@@ -123,7 +123,7 @@ struct Pixels {
         switch hue {
         case ..<14, 345...: return "red"
         case ..<40: return "orange"
-        case ..<66: return "yellow"
+        case ..<60: return "yellow"
         case 225..<255: return "blue"
         case 255..<295: return "purple"
         case 295..<345: return "pink"

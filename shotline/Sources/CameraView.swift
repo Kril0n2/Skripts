@@ -9,6 +9,7 @@ struct CameraView: View {
     @AppStorage("grid") private var grid = true
     @AppStorage("suggest") private var suggest = true
     @AppStorage("review") private var review = true
+    @AppStorage("wide") private var wide = true
     @State private var pose: String?
     @State private var picked: PhotosPickerItem?
     @State private var picking = false
@@ -34,8 +35,9 @@ struct CameraView: View {
             bottomBar
         }
         .background(.black)
-        .onAppear { camera.findsShots = suggest; camera.opensPhoto = review; camera.start(); showDemo() }
+        .onAppear { camera.findsShots = suggest; camera.opensPhoto = review; camera.scansWide = wide; camera.start(); showDemo() }
         .onChange(of: suggest) { camera.findsShots = suggest }
+        .onChange(of: wide) { camera.scansWide = wide }
         .onChange(of: review) { camera.opensPhoto = review }
         .onChange(of: scenePhase) {
             if scenePhase == .active, camera.editing == nil { camera.start() }
@@ -66,7 +68,7 @@ struct CameraView: View {
     private func showDemo() {
         #if targetEnvironment(simulator)
         switch Demo.screen {
-        case "guide", "framed":
+        case "guide", "framed", "scan":
             DispatchQueue.main.asyncAfter(deadline: .now() + 1) { camera.beginFraming() }
             if Demo.screen == "framed" { DispatchQueue.main.asyncAfter(deadline: .now() + 16) { camera.demoFramed() } }
         case .some: camera.editing = Shot(image: Demo.image, edits: Enhancer.best(for: Demo.image, style: .original))
@@ -109,6 +111,7 @@ struct CameraView: View {
             Menu {
                 Toggle("Grid and level", isOn: $grid)
                 Toggle("Find shots automatically", isOn: $suggest)
+                Toggle("Zoom out to scan", isOn: $wide)
                 Toggle("Open photos after taking them", isOn: $review)
                 Button("Edit a photo", systemImage: "photo") { picking = true }
             } label: { Image(systemName: "ellipsis").frame(width: 28, height: 28) }
@@ -207,7 +210,7 @@ struct CameraView: View {
                         .background(.black.opacity(0.7), in: .capsule)
                 }
             }
-            .overlay { if camera.phase == .scanning { ScanRing() } }
+            .overlay { if camera.phase == .scanning { ScanSweep(); SpottedBoxes(things: camera.spotted) } }
             .overlay { FramingOverlay(phase: camera.phase, box: camera.box,
                                       shot: camera.shots.indices.contains(camera.shotIndex) ? camera.shots[camera.shotIndex] : nil) }
             .overlay {
@@ -347,20 +350,45 @@ private struct Grid3: Shape {
     }
 }
 
-/// Turns for as long as the search needs: the hint below says what it's doing.
-private struct ScanRing: View {
-    @State private var turning = false
+/// A bright line sweeping the view for as long as the search needs.
+private struct ScanSweep: View {
+    @State private var down = false
 
     var body: some View {
-        Circle().trim(from: 0, to: 0.28)
-            .stroke(.accent, style: StrokeStyle(lineWidth: 4, lineCap: .round))
-            .frame(width: 64, height: 64)
-            .rotationEffect(.degrees(turning ? 360 : 0))
-            .overlay { Image(systemName: "sparkles").font(.title2).foregroundStyle(.accent) }
-            .shadow(radius: 6)
-            .onAppear { withAnimation(.linear(duration: 1.1).repeatForever(autoreverses: false)) { turning = true } }
-            .allowsHitTesting(false)
-            .accessibilityHidden(true)
+        GeometryReader { geo in
+            LinearGradient(colors: [.clear, .white.opacity(0.25), .white, .white.opacity(0.25), .clear], startPoint: .top, endPoint: .bottom)
+                .frame(height: 46)
+                .blur(radius: 2)
+                .position(x: geo.size.width / 2, y: down ? geo.size.height : 0)
+        }
+        .onAppear { withAnimation(.easeInOut(duration: 1.3).repeatForever(autoreverses: true)) { down = true } }
+        .allowsHitTesting(false)
+        .accessibilityHidden(true)
+    }
+}
+
+/// Small labelled frames around everything the scan recognised.
+private struct SpottedBoxes: View {
+    let things: [BestShot.Spotted]
+
+    var body: some View {
+        ZStack {
+            ForEach(things.indices, id: \.self) { i in
+                let r = things[i].rect
+                RoundedRectangle(cornerRadius: 6).stroke(.white.opacity(0.85), lineWidth: 1.5)
+                    .frame(width: r.width, height: r.height)
+                    .overlay(alignment: .top) {
+                        Text(things[i].name).font(.caption2.weight(.semibold)).foregroundStyle(.white)
+                            .padding(.horizontal, 6).padding(.vertical, 2)
+                            .background(.black.opacity(0.6), in: .rect(cornerRadius: 5))
+                            .fixedSize().offset(y: r.minY > 24 ? -20 : 4)
+                    }
+                    .position(x: r.midX, y: r.midY)
+            }
+        }
+        .transition(.opacity)
+        .animation(.easeOut(duration: 0.3), value: things.count)
+        .allowsHitTesting(false)
     }
 }
 
