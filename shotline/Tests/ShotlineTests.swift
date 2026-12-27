@@ -315,6 +315,8 @@ final class ShotlineTests: XCTestCase {
         XCTAssertLessThan(black.score, 0)
         let window = picture([(CGRect(x: 60, y: 90, width: 30, height: 20), CIColor(red: 1, green: 0.6, blue: 0.1))], on: dark).light(in: whole)
         XCTAssertGreaterThan(window.glow, 0.8)
+        let paint = picture([(CGRect(x: 60, y: 90, width: 30, height: 20), CIColor(red: 1, green: 0.6, blue: 0.1))], on: sky).light(in: whole)
+        XCTAssertEqual(paint.glow, 0, accuracy: 0.01)
     }
 
     func testMoveSuggestions() {

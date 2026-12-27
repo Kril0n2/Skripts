@@ -81,7 +81,7 @@ struct CameraView: View {
         switch Demo.screen {
         case "guide", "framed", "scan":
             DispatchQueue.main.asyncAfter(deadline: .now() + 1) { camera.beginFraming() }
-            if Demo.screen == "framed" { DispatchQueue.main.asyncAfter(deadline: .now() + 16) { camera.demoFramed() } }
+            if Demo.screen == "framed" { DispatchQueue.main.asyncAfter(deadline: .now() + 38) { camera.demoFramed() } }
         case .some: camera.editing = Shot(image: Demo.image, edits: Enhancer.best(for: Demo.image, style: .original))
         case nil: break
         }

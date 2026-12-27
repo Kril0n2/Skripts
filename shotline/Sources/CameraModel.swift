@@ -55,7 +55,7 @@ final class CameraModel: NSObject, ObservableObject {
     @Published var isPromising = false       // there's a good shot somewhere in view
 
     static let idleHint = "Tap ✦ to find the best shot"
-    static let goodGlance = 0.95
+    static let goodGlance = 1.02   // above eight plain rooms and streets, below half of the test photos worth taking
     static let sizingHint = "Size the frame. It locks when you let go."
 
     static let thumbnailURL = URL.cachesDirectory.appending(path: "last.jpg")

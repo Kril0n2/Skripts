@@ -437,7 +437,7 @@ enum BestShot {
         var score = 1.5 * main + 0.15 * company
         score += 0.12 * min(max(faces - 1, 0), 3)
         score -= cutCost + 2.5 * cutFaces
-        score -= 0.9 * max(0, share - 0.55)
+        score -= 0.4 * max(0, share - 0.55)
         score -= 0.12 * max(0, log2(Double(area.width / crop.width) / 8))
         return score
     }

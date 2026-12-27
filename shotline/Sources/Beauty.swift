@@ -4,6 +4,7 @@ import CoreImage
 struct Pixels {
     let width: Int, height: Int
     private let rgba: [UInt8]
+    private var isDark = 1.0   // 0...1: orange paint in daylight is not a glowing light
 
     init(_ image: CIImage) {
         let small = Renderer.thumbnail(image, longSide: 200)
@@ -12,6 +13,7 @@ struct Pixels {
         Renderer.context.render(small, toBitmap: &px, rowBytes: width * 4, bounds: CGRect(x: 0, y: 0, width: width, height: height),
                                 format: .RGBA8, colorSpace: CGColorSpace(name: CGColorSpace.sRGB)!)
         rgba = px
+        isDark = min(max((110 - brightness(in: CGRect(x: 0, y: 0, width: 1, height: 1))) / 40, 0), 1)
     }
 
     struct Light {
@@ -53,7 +55,7 @@ struct Pixels {
                 if x < x0 + side { left.add(l) }
                 if x >= x1 - side { right.add(l) }
                 if core.x.contains(x), core.y.contains(y) { middle.add(l) }
-                if r > 150, r > b * 1.5, l > 90 { warm.add(l) } else { rest.add(l) }
+                if r > 200, r > b * 1.5, l > 120 { warm.add(l) } else { rest.add(l) }
                 if y == y0 { top.add(l) }
                 if y == y1 - 1 { bottom.add(l) }
             }
@@ -77,7 +79,7 @@ struct Pixels {
             let l = framing(left.mean), r = framing(right.mean)
             out.frame = max(min(l, r), 0.35 * max(l, r))
             let lit = warm.count / luma.count
-            if rest.count > 0 { out.glow = ramp(lit, from: 0, to: 0.02) * ramp(-lit, from: -0.3, to: -0.15) * ramp(-rest.mean, from: -95, to: -55) }
+            if rest.count > 0 { out.glow = isDark * ramp(lit, from: 0, to: 0.01) * ramp(-lit, from: -0.3, to: -0.15) * ramp(-rest.mean, from: -75, to: -45) }
         }
         return out
     }
