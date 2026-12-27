@@ -17,13 +17,6 @@ enum BestShot {
         var sees = ""        // "Dog"
         var why = ""         // "Centered · fills the frame"
         var tip = ""         // shown once it's framed
-
-        func moved(by d: CGSize) -> Result {
-            var r = self
-            r.crop = crop.offsetBy(dx: d.width, dy: d.height)
-            r.anchor = anchor.offsetBy(dx: d.width, dy: d.height)
-            return r
-        }
     }
 
     /// Up to three different shots, best first. Rects are normalized with a top-left origin.
@@ -252,7 +245,7 @@ enum BestShot {
 
     private static func capitalized(_ text: String) -> String { text.prefix(1).uppercased() + text.dropFirst() }
 
-    private static let backdrop: Set<String> = ["building", "tower", "sky", "grass", "land", "water", "water_body", "ground", "road", "path", "floor", "wall"]
+    private static let backdrop: Set<String> = ["building", "tower", "sky", "night_sky", "grass", "land", "water", "water_body", "ground", "road", "path", "floor", "wall"]
     private static let vague: Set<String> = [
         "animal", "mammal", "canine", "feline", "ungulates", "outdoor", "structure", "material", "people", "adult", "clothing",
         "plant", "land", "wood_processed", "wood_natural", "textile", "conveyance", "vehicle", "machine", "raptor", "liquid", "food",
@@ -552,18 +545,6 @@ enum BestShot {
         let e = image.extent
         let c = CGRect(x: e.minX + r.minX, y: e.maxY - r.maxY, width: r.width, height: r.height)
         return image.cropped(to: c).transformed(by: CGAffineTransform(translationX: -c.minX, y: -c.minY))
-    }
-}
-
-/// How far the picture has slid between two frames, so a slow search still lands on the right spot.
-enum Motion {
-    /// Normalized, top-left: add it to a position in `old` to get the position in `new`. Both must be the same size.
-    static func shift(from old: CIImage, to new: CIImage) -> CGSize {
-        guard let a = Renderer.cgImage(old), let b = Renderer.cgImage(new) else { return .zero }
-        let request = VNTranslationalImageRegistrationRequest(targetedCGImage: b)
-        try? VNImageRequestHandler(cgImage: a).perform([request])
-        guard let t = request.results?.first?.alignmentTransform else { return .zero }
-        return CGSize(width: -t.tx / CGFloat(a.width), height: t.ty / CGFloat(a.height))
     }
 }
 

@@ -248,4 +248,55 @@ final class ShotlineTests: XCTestCase {
         XCTAssertLessThan(cut(300), cut(20))
         XCTAssertEqual(cut(20), BestShot.composition(crop, subjects: [], area: area), accuracy: 0.2)
     }
+
+    private let lens = Lens(focal: 280, center: CGPoint(x: 195, y: 260), isFront: false)
+
+    func testTheBoxStaysOnItsSpotWhenThePhoneTurns() throws {
+        func after(_ rate: SIMD3<Double>, from p: CGPoint, front: Bool = false) throws -> CGPoint {
+            var l = lens; l.isFront = front
+            var f = Follower(l.direction(of: p))
+            for _ in 0..<60 { f.turn(rate, for: 1.0 / 60) }
+            return try XCTUnwrap(l.point(of: f.aim))
+        }
+        let ten = 10 * Double.pi / 180, far = 280 * tan(ten)
+        // Axes: +y turns the phone's right side away from you, so the camera swings left; +x tips the camera up.
+        let left = try after(SIMD3(0, ten, 0), from: lens.center)
+        XCTAssertEqual(left.x, 195 + far, accuracy: 0.5); XCTAssertEqual(left.y, 260, accuracy: 0.5)
+        let up = try after(SIMD3(ten, 0, 0), from: lens.center)
+        XCTAssertEqual(up.x, 195, accuracy: 0.5); XCTAssertEqual(up.y, 260 + far, accuracy: 0.5)
+        // Rolling the phone anticlockwise turns the picture clockwise.
+        let rolled = try after(SIMD3(0, 0, .pi / 2), from: CGPoint(x: 195, y: 160))
+        XCTAssertEqual(rolled.x, 295, accuracy: 0.5); XCTAssertEqual(rolled.y, 260, accuracy: 0.5)
+        // The mirrored front camera: the same turn slides the picture the same way sideways, and the opposite way vertically.
+        XCTAssertEqual(try after(SIMD3(0, ten, 0), from: lens.center, front: true).x, 195 - far, accuracy: 0.5)
+        XCTAssertEqual(try after(SIMD3(ten, 0, 0), from: lens.center, front: true).y, 260 - far, accuracy: 0.5)
+    }
+
+    func testAStuckTrackerCannotHoldTheBox() throws {
+        var f = Follower(lens.direction(of: lens.center))
+        var rejected = false
+        for i in 0..<60 {
+            f.turn(SIMD3(0.3, 0, 0), for: 1.0 / 60)
+            if i % 2 == 0, !rejected { rejected = !f.saw(lens.center, through: lens) }   // never moves on screen
+        }
+        XCTAssertTrue(rejected)
+        XCTAssertEqual(try XCTUnwrap(lens.point(of: f.aim)).y, 260 + 280 * tan(0.3), accuracy: 1)
+    }
+
+    func testAGoodTrackerCorrectsTheBox() throws {
+        var f = Follower(lens.direction(of: lens.center)), truth = lens.direction(of: CGPoint(x: 215, y: 260))
+        for _ in 0..<90 {
+            f.turn(SIMD3(0.2, 0, 0), for: 1.0 / 60); truth = turned(truth, by: SIMD3(0.2, 0, 0), for: 1.0 / 60)
+            XCTAssertTrue(f.saw(try XCTUnwrap(lens.point(of: truth)), through: lens))
+        }
+        let box = try XCTUnwrap(lens.point(of: f.aim)), real = try XCTUnwrap(lens.point(of: truth))
+        XCTAssertEqual(box.x, real.x, accuracy: 1); XCTAssertEqual(box.y, real.y, accuracy: 1)
+    }
+
+    func testTurnCatchesUpWithEverythingSinceTheScan() {
+        var t = Turn(), f = Follower(SIMD3(0.2, -0.1, -1))
+        for i in 0..<100 { let r = SIMD3(0.3, sin(Double(i)), -0.2); t.add(r, for: 0.016); f.turn(r, for: 0.016) }
+        let gap = t.apply(SIMD3(0.2, -0.1, -1)) - f.aim
+        XCTAssertEqual((gap * gap).sum(), 0, accuracy: 1e-12)
+    }
 }

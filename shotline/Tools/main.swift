@@ -24,13 +24,6 @@ for path in CommandLine.arguments.dropFirst() {
     let labels = (classify.results ?? []).filter { $0.confidence > 0.3 }.prefix(14).map { "\($0.identifier) \(String(format: "%.2f", $0.confidence))" }
     print("BESTSHOT  \(name) labels \(labels.joined(separator: ", "))")
     print("BESTSHOT  \(name) took \(took)")
-    // Known slide: the same picture cropped 40 px right and 24 px down, so content moves left and up.
-    let e = image.extent, w = e.width - 100, h = e.height - 100
-    func window(_ x: CGFloat, _ y: CGFloat) -> CIImage {   // from the top left
-        image.cropped(to: CGRect(x: x, y: e.maxY - y - h, width: w, height: h)).transformed(by: CGAffineTransform(translationX: -x, y: -(e.maxY - y - h)))
-    }
-    let slide = Motion.shift(from: window(20, 20), to: window(60, 44))
-    print(String(format: "BESTSHOT  %@ slide %.1f %.1f, expected -40 -24", name, slide.width * w, slide.height * h))
     for s in BestShot.look(at: image).subjects {
         print(String(format: "BESTSHOT  %@ subject %.2f at %.2f %.2f size %.2f %.2f", name + " " + s.name, s.weight, s.rect.minX, s.rect.minY, s.rect.width, s.rect.height))
     }

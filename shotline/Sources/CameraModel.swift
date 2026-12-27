@@ -76,11 +76,19 @@ final class CameraModel: NSObject, ObservableObject {
     private var sourceSize = CGSize(width: 3, height: 4)
     private var zoomLimits: ClosedRange<CGFloat> = 0.5...20
     private var zoomBeforeFraming: CGFloat = 1
-    private var alignedFrames = 0
+    private var alignedTime = 0.0
+    private var awayTime = 0.0               // how long the shot has been out of view
     private var aim: SIMD3<Double>?          // where the camera pointed when the shot was framed
     private var awayCount = 0
-    private var tracked = CGRect.zero        // normalized
+    private var focalAtOne = 0.72            // focal length at 1x, as a share of the picture's long side
+    private var turn = Turn()                // since the scanned picture was taken
+    private var follower: Follower?
+    private var marks: [(aim: SIMD3<Double>, size: CGSize, name: String)] = []   // where the spotted things are
+    private var trackSize = CGSize.zero      // of the tracked subject, in preview points
     private var trackOffset = CGSize.zero    // from the tracked subject to the middle of the box
+    private var trackID = 0                  // so late answers from an old track are ignored
+    private var needsTrack = false
+    private var scanCount = 0
     private var countdownTask: Task<Void, Never>?
     private var rotation: AVCaptureDevice.RotationCoordinator?
     private var rotationObserver: NSKeyValueObservation?
@@ -96,8 +104,8 @@ final class CameraModel: NSObject, ObservableObject {
     private var trackRequest: VNTrackObjectRequest?
     private var trackHandler = VNSequenceRequestHandler()
     private var weakFrames = 0
+    private var tracking = 0                 // the trackID being followed
     private var scan: Scan?
-    private var scanned: (frame: CIImage, shots: [BestShot.Result])?
     private var scanID = 0
     private var lastSourceSize = CGSize.zero
 
@@ -105,7 +113,7 @@ final class CameraModel: NSObject, ObservableObject {
         super.init()
         previewLayer.session = session
         previewLayer.videoGravity = .resizeAspectFill
-        tilt.onAim = { [weak self] in self?.pointed($0) }
+        tilt.onMove = { [weak self] in self?.phoneMoved($0, for: $1, aim: $2) }
     }
 
     private struct Scan { let visible: CGRect, aspect: CGFloat, zoomRoom: CGFloat }
@@ -184,6 +192,9 @@ final class CameraModel: NSObject, ObservableObject {
         photoOutput.isAppleProRAWEnabled = wantsRaw && photoOutput.isAppleProRAWSupported
         session.commitConfiguration()
         device = camera
+        let format = camera.activeFormat
+        let view = Double(camera.isGeometricDistortionCorrectionEnabled ? format.geometricDistortionCorrectedVideoFieldOfView : format.videoFieldOfView)
+        let focal = view > 1 ? 0.5 / tan(view * .pi / 360) / Double(camera.displayVideoZoomFactorMultiplier) : 0.72
         let canRaw = photoOutput.isAppleProRAWSupported
 
         let factor = camera.displayVideoZoomFactorMultiplier
@@ -194,6 +205,7 @@ final class CameraModel: NSObject, ObservableObject {
         DispatchQueue.main.async {
             self.access = .ready
             self.canRaw = canRaw
+            self.focalAtOne = focal
             self.zoomLimits = low...high
             self.presets = [0.5, 1, 2, 4, 8].filter { $0 >= low - 0.05 && $0 <= high }
             self.zoomObserver = camera.observe(\.videoZoomFactor, options: [.initial, .new]) { [weak self] d, _ in
@@ -273,11 +285,13 @@ final class CameraModel: NSObject, ObservableObject {
         let zoomingOut = abs(startZoom - zoom) > 0.01
         if zoomingOut { setZoom(startZoom, animated: true) }
         box = nil
-        spotted = []
+        clearMarks()
         shots = []
         stopTracking()
         guard findsShots, previewSize.width > 0 else { beginSizing(); return }
         phase = .scanning
+        turn = Turn()
+        scanCount += 1
         hint = "Scanning the scene… hold steady"
         let scan = Scan(
             visible: Geometry.normalizedRect(view: CGRect(origin: .zero, size: previewSize), source: sourceSize, view: previewSize),
@@ -297,12 +311,34 @@ final class CameraModel: NSObject, ObservableObject {
     private func show(_ things: [BestShot.Spotted]) {
         DispatchQueue.main.async {
             guard self.phase == .scanning, !things.isEmpty else { return }
-            self.spotted = things.map {
-                BestShot.Spotted(rect: Geometry.viewRect(normalized: $0.rect, source: self.sourceSize, view: self.previewSize), name: $0.name)
+            let lens = self.lens
+            self.marks = things.map {
+                let r = Geometry.viewRect(normalized: $0.rect, source: self.sourceSize, view: self.previewSize)
+                return (lens.direction(of: CGPoint(x: r.midX, y: r.midY)), r.size, $0.name)
             }
+            self.placeMarks()
+            let count = self.scanCount
             self.hint = "Found \(things.count) \(things.count == 1 ? "subject" : "subjects")… hold steady"
-            DispatchQueue.main.asyncAfter(deadline: .now() + 3) { self.spotted = [] }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 3) { if count == self.scanCount { self.clearMarks() } }
         }
+    }
+
+    private func clearMarks() { marks = []; spotted = [] }
+
+    private func placeMarks() {
+        let lens = lens
+        spotted = marks.compactMap { m in
+            lens.point(of: turn.apply(m.aim)).map {
+                BestShot.Spotted(rect: CGRect(x: $0.x - m.size.width / 2, y: $0.y - m.size.height / 2, width: m.size.width, height: m.size.height), name: m.name)
+            }
+        }
+    }
+
+    /// The preview as it is now.
+    private var lens: Lens {
+        let picture = Geometry.viewRect(normalized: CGRect(x: 0, y: 0, width: 1, height: 1), source: sourceSize, view: previewSize)
+        return Lens(focal: focalAtOne * Double(max(zoom, 0.1)) * Double(max(picture.width, picture.height, 1)),
+                    center: CGPoint(x: previewSize.width / 2, y: previewSize.height / 2), isFront: position == .front)
     }
 
     /// Says what the search is doing right now.
@@ -333,28 +369,32 @@ final class CameraModel: NSObject, ObservableObject {
     /// Swaps to the next shot from the same scan.
     func nextShot() {
         guard phase == .guiding, shots.count > 1 else { return }
-        // Slide every shot by however far the current one has moved since it was found.
-        let was = shots[shotIndex].anchor
-        shots = shots.map { $0.moved(by: CGSize(width: tracked.midX - was.midX, height: tracked.midY - was.midY)) }
         show((shotIndex + 1) % shots.count)
-        let anchor = shots[shotIndex].anchor
-        videoQueue.async { self.startTracking(anchor) }
     }
 
     private func show(_ index: Int) {
         shotIndex = index
         let result = shots[index]
-        tracked = result.anchor
         let crop = Geometry.viewRect(normalized: result.crop, source: sourceSize, view: previewSize)
         let anchor = Geometry.viewRect(normalized: result.anchor, source: sourceSize, view: previewSize)
         guide(to: crop, tracking: anchor)
     }
 
+    /// Both rects are where things were in the scanned picture; the phone may have turned since.
     private func guide(to crop: CGRect, tracking anchor: CGRect) {
+        let aim = turn.apply(lens.direction(of: CGPoint(x: crop.midX, y: crop.midY)))
+        follower = Follower(aim)
+        let middle = lens.point(of: aim) ?? CGPoint(x: crop.midX, y: crop.midY)
+        let slide = CGSize(width: middle.x - crop.midX, height: middle.y - crop.midY)
+        let crop = crop.offsetBy(dx: slide.width, dy: slide.height), anchor = anchor.offsetBy(dx: slide.width, dy: slide.height)
         box = crop
+        trackSize = anchor.size
         trackOffset = CGSize(width: crop.midX - anchor.midX, height: crop.midY - anchor.midY)
-        alignedFrames = 0
-        spotted = []
+        alignedTime = 0
+        awayTime = 0
+        trackID += 1
+        needsTrack = true
+        clearMarks()
         phase = .guiding
         hint = Geometry.direction(center: CGPoint(x: crop.midX, y: crop.midY), box: crop.size, view: previewSize)
         #if !targetEnvironment(simulator)
@@ -368,37 +408,83 @@ final class CameraModel: NSObject, ObservableObject {
 
     private func endFraming(hint: String) {
         if phase != .idle, abs(zoom - zoomBeforeFraming) > 0.01 { setZoom(zoomBeforeFraming, animated: true) }
-        spotted = []
+        clearMarks()
         phase = .idle
         box = nil
+        follower = nil
         self.hint = hint
         stopTracking()
     }
 
     private func stopTracking() {
-        videoQueue.async { self.trackRequest = nil; self.scan = nil; self.scanned = nil; self.scanID += 1 }
+        trackID += 1
+        needsTrack = false
+        videoQueue.async { self.trackRequest = nil; self.scan = nil; self.scanID += 1 }
     }
 
     /// Follows the hand-drawn box until it reaches the middle of the frame.
     func lock() {
         guard phase == .sizing, let box, previewSize.width > 0 else { return }
+        turn = Turn()
         guide(to: box, tracking: box)
-        let seed = Geometry.normalizedRect(view: box, source: sourceSize, view: previewSize)
-        videoQueue.async { self.startTracking(seed) }
     }
 
-    private func subjectMoved(to normalized: CGRect) {
-        guard phase == .guiding, let old = box else { return }
-        tracked = normalized
-        let r = Geometry.viewRect(normalized: normalized, source: sourceSize, view: previewSize)
-        // Follow the position only: the size is the framing the user chose.
-        let now = CGRect(x: r.midX + trackOffset.width - old.width / 2, y: r.midY + trackOffset.height - old.height / 2, width: old.width, height: old.height)
-        box = now
-        let aligned = Geometry.isAligned(center: CGPoint(x: now.midX, y: now.midY), box: now.size, view: previewSize)
-        alignedFrames = aligned ? alignedFrames + 1 : 0
-        let next = Geometry.direction(center: CGPoint(x: now.midX, y: now.midY), box: now.size, view: previewSize)
+    /// Every gyroscope reading: keeps the box and the labels on their spots as the phone turns.
+    private func phoneMoved(_ rate: SIMD3<Double>, for time: Double, aim: SIMD3<Double>) {
+        let speed = (rate * rate).sum().squareRoot()
+        turn.add(rate, for: time)
+        if phase == .scanning, !marks.isEmpty { placeMarks() }
+        if phase == .guiding {
+            follower?.turn(rate, for: time)
+            placeBox(speed: speed, time: time)
+        }
+        pointed(aim)
+    }
+
+    private func placeBox(speed: Double, time: Double) {
+        guard let follower, let old = box else { return }
+        let view = CGRect(origin: .zero, size: previewSize)
+        let middle = lens.point(of: follower.aim)
+        if let middle {
+            // The size is the framing that was chosen, so only the position changes.
+            box = CGRect(x: middle.x - old.width / 2, y: middle.y - old.height / 2, width: old.width, height: old.height)
+        }
+        guard let middle, let box, box.intersects(view) else {
+            awayTime += time
+            if awayTime > 1.5 { endFraming(hint: "You moved away from it. Tap ✦ to scan again.") }
+            return
+        }
+        awayTime = 0
+        let next = Geometry.direction(center: middle, box: box.size, view: previewSize)
         if next != hint { hint = next }
-        if alignedFrames >= 4 { zoomIn(on: now.size) }
+        // Zoom once it's centred and the phone has nearly stopped, not while sweeping past.
+        alignedTime = speed < 0.5 && Geometry.isAligned(center: middle, box: box.size, view: previewSize) ? alignedTime + time : 0
+        if alignedTime > 0.2 { zoomIn(on: box.size); return }
+
+        let subject = CGRect(x: middle.x - trackOffset.width - trackSize.width / 2, y: middle.y - trackOffset.height - trackSize.height / 2,
+                             width: trackSize.width, height: trackSize.height)
+        // Start image tracking from a steady view of the whole subject.
+        if needsTrack, speed < 0.25, view.insetBy(dx: -2, dy: -2).contains(subject) {
+            needsTrack = false
+            trackID += 1
+            let id = trackID, seed = Geometry.normalizedRect(view: subject, source: sourceSize, view: previewSize)
+            videoQueue.async { self.startTracking(seed, id: id) }
+        }
+    }
+
+    private func subjectSeen(at normalized: CGRect, id: Int) {
+        guard phase == .guiding, id == trackID, !needsTrack else { return }
+        let r = Geometry.viewRect(normalized: normalized, source: sourceSize, view: previewSize)
+        let middle = CGPoint(x: r.midX + trackOffset.width, y: r.midY + trackOffset.height)
+        if follower?.saw(middle, through: lens) == false { trackLost(id: id) }
+    }
+
+    /// The gyroscope still has the box, so just look for the subject again.
+    private func trackLost(id: Int) {
+        guard phase == .guiding, id == trackID else { return }
+        trackID += 1
+        needsTrack = true
+        videoQueue.async { self.trackRequest = nil }
     }
 
     /// Moving away from a framed shot puts the camera back to how it was before ✦.
@@ -407,7 +493,7 @@ final class CameraModel: NSObject, ObservableObject {
         guard let aim else { self.aim = direction; return }
         awayCount = Geometry.hasTurnedAway(from: aim, to: direction, zoom: zoom) ? awayCount + 1 : 0
         // Half a second, so a bump doesn't lose the shot.
-        if awayCount >= 7 { cancelFraming() }
+        if awayCount >= 28 { cancelFraming() }
     }
 
     private func zoomIn(on size: CGSize) {
@@ -565,23 +651,17 @@ extension CameraModel: AVCaptureVideoDataOutputSampleBufferDelegate {
             // Search a copy on its own queue, so the camera never has to wait for it.
             let still = Renderer.thumbnail(CIImage(cvPixelBuffer: frame), longSide: 2400)
             let id = scanID
+            DispatchQueue.main.async { self.turn = Turn() }
             scanQueue.async {
                 let shots = BestShot.find(in: still, visible: scan.visible, aspect: scan.aspect, zoomRoom: scan.zoomRoom, progress: self.report, spotted: self.show)
-                self.videoQueue.async { if id == self.scanID { self.scanned = (still, shots) } }
+                self.videoQueue.async { if id == self.scanID { DispatchQueue.main.async { self.found(shots) } } }
             }
-        }
-        if let done = scanned {
-            scanned = nil
-            let shift = Motion.shift(from: Renderer.thumbnail(done.frame, longSide: 640),
-                                     to: Renderer.thumbnail(CIImage(cvPixelBuffer: frame), longSide: 640))
-            let shots = done.shots.map { $0.moved(by: shift) }
-            if let first = shots.first { startTracking(first.anchor) }
-            DispatchQueue.main.async { self.found(shots) }
         }
         if let request = trackRequest { track(request, in: frame) }
     }
 
-    private func startTracking(_ normalized: CGRect) {
+    private func startTracking(_ normalized: CGRect, id: Int) {
+        tracking = id
         let seed = Geometry.flipped(normalized).intersection(CGRect(x: 0, y: 0, width: 1, height: 1))
         guard !seed.isNull, seed.width > 0.005, seed.height > 0.005 else { loseTrack(); return }
         weakFrames = 0
@@ -593,11 +673,12 @@ extension CameraModel: AVCaptureVideoDataOutputSampleBufferDelegate {
 
     private func track(_ request: VNTrackObjectRequest, in frame: CVPixelBuffer) {
         try? trackHandler.perform([request], on: frame)
-        if let seen = request.results?.first as? VNDetectedObjectObservation, seen.confidence > 0.3 {
+        if let seen = request.results?.first as? VNDetectedObjectObservation, seen.confidence > 0.5 {
             weakFrames = 0
             request.inputObservation = seen
             let r = Geometry.flipped(seen.boundingBox)
-            DispatchQueue.main.async { self.subjectMoved(to: r) }
+            let id = tracking
+            DispatchQueue.main.async { self.subjectSeen(at: r, id: id) }
         } else {
             weakFrames += 1
             guard weakFrames > 15 else { return }
@@ -607,11 +688,7 @@ extension CameraModel: AVCaptureVideoDataOutputSampleBufferDelegate {
 
     private func loseTrack() {
         trackRequest = nil
-        // Two hops, so this lands after a `found` that is already on its way.
-        DispatchQueue.main.async {
-            DispatchQueue.main.async {
-                if self.phase == .guiding { self.endFraming(hint: "Lost the subject. Tap ✦ to try again.") }
-            }
-        }
+        let id = tracking
+        DispatchQueue.main.async { self.trackLost(id: id) }
     }
 }

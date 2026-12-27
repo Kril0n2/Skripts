@@ -58,7 +58,7 @@ enum Geometry {
 
     /// Zooming magnifies aiming error, so the tolerance shrinks with the box.
     static func isAligned(center: CGPoint, box: CGSize, view: CGSize) -> Bool {
-        hypot(center.x - view.width / 2, center.y - view.height / 2) < max(box.width * 0.22, 4)
+        hypot(center.x - view.width / 2, center.y - view.height / 2) < max(box.width * 0.15, 4)
     }
 
     /// Which way to move the phone so `center` reaches the middle.

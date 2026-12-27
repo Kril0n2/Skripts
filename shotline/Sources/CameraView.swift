@@ -196,7 +196,9 @@ struct CameraView: View {
         Color.black
             .aspectRatio(camera.ratio.value, contentMode: .fit)
             .overlay { feed }
-            .overlay { if grid { Grid3().stroke(.white.opacity(0.22), lineWidth: 0.7); LevelLine(tilt: camera.tilt) } }
+            .overlay { if grid { Grid3().stroke(.white.opacity(0.22), lineWidth: 0.7) } }
+            // Out of the way while the scan or the box needs the middle.
+            .overlay { if grid, camera.phase != .scanning, camera.phase != .guiding { LevelLine(tilt: camera.tilt) } }
             .overlay {
                 if let pose {
                     Image(systemName: pose).resizable().scaledToFit().foregroundStyle(.white.opacity(0.35)).padding(50)
@@ -372,18 +374,18 @@ private struct SpottedBoxes: View {
     let things: [BestShot.Spotted]
 
     var body: some View {
-        ZStack {
+        GeometryReader { geo in
             ForEach(things.indices, id: \.self) { i in
                 let r = things[i].rect
                 RoundedRectangle(cornerRadius: 6).stroke(.white.opacity(0.85), lineWidth: 1.5)
                     .frame(width: r.width, height: r.height)
-                    .overlay(alignment: .top) {
-                        Text(things[i].name).font(.caption2.weight(.semibold)).foregroundStyle(.white)
-                            .padding(.horizontal, 6).padding(.vertical, 2)
-                            .background(.black.opacity(0.6), in: .rect(cornerRadius: 5))
-                            .fixedSize().offset(y: r.minY > 24 ? -20 : 4)
-                    }
                     .position(x: r.midX, y: r.midY)
+                // Kept inside the picture, so names at the sides aren't cut off.
+                Text(things[i].name).font(.caption2.weight(.semibold)).foregroundStyle(.white)
+                    .padding(.horizontal, 6).padding(.vertical, 2)
+                    .background(.black.opacity(0.6), in: .rect(cornerRadius: 5))
+                    .fixedSize()
+                    .position(x: min(max(r.midX, 50), max(geo.size.width - 50, 50)), y: r.minY > 24 ? r.minY - 12 : r.minY + 12)
             }
         }
         .transition(.opacity)
