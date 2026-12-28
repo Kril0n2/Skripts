@@ -98,7 +98,7 @@ enum BestShot {
             trace?(scaled(crop, by: unit), measures(crop), looks)
             var score = rules + beauty * looks
             if liking > 0 { score += liking * min(max(2 * (taste.score(Taste.look(of: picture)) - usual), -1), 1) }
-            return Scored(crop: crop, score: score)
+            return Scored(crop: crop, score: score, looks: looks)
         }
         func timeLeft(_ share: Double) -> Bool { Date().timeIntervalSince(start) < budget * share }
 
@@ -111,6 +111,21 @@ enum BestShot {
         func isDetail(_ crop: CGRect) -> Bool { crop.width < area.width * detail }
         var wide = different(ranked.filter { !isDetail($0.crop) }, overlap: 0.8, limit: tries * 2 / 3)[...]
         var tight = different(ranked.filter { isDetail($0.crop) }, overlap: 0.5, limit: tries / 3)[...]
+        // Buildings and bridges: a bold slice of lines and colour can beat the whole thing, so try those as the details instead.
+        let slicesWell = !found.contains { !$0.name.isEmpty && $0.weight >= 0.3 } && isStructure(image)
+        func isSlice(_ crop: CGRect) -> Bool { crop.width > area.width * 0.15 && crop.width < area.width * 0.5 }
+        func boldness(_ crop: CGRect, looks: Double) -> Double? {
+            let small = scaled(crop, by: unit)
+            return bold(pixels.layout(in: small), light: pixels.light(in: small).score, looks: looks)
+        }
+        if slicesWell {
+            var slices: [Scored] = []
+            for c in ranked where isSlice(c.crop) {
+                if let b = boldness(c.crop, looks: 1) { slices.append(Scored(crop: c.crop, score: b)) }
+            }
+            // `judged` needs the ordinary rules back as the score.
+            tight = different(slices.sorted { $0.score > $1.score }, overlap: 0.6, limit: tries / 3).map { Scored(crop: $0.crop, score: rules($0.crop)) }[...]
+        }
         while let c = (pool.count % 3 == 2 ? tight.popFirst() ?? wide.popFirst() : wide.popFirst() ?? tight.popFirst()) {
             if !pool.isEmpty, !timeLeft(0.6) { break }
             pool.append(judged(c.crop, c.score))
@@ -144,30 +159,51 @@ enum BestShot {
             }
         }
 
+        // The best slice of a structure, nudged the same way.
+        var slice: (shot: Scored, bold: Double)?
+        if slicesWell {
+            for s in pool where isSlice(s.crop) {
+                if let b = boldness(s.crop, looks: s.looks), b > slice?.bold ?? 0 { slice = (s, b) }
+            }
+        }
+        for step in [0.1, 0.05] as [CGFloat] {
+            for (dx, dy, grow) in [(-1, 0, 0), (1, 0, 0), (0, -1, 0), (0, 1, 0), (0, 0, -1), (0, 0, 1)] as [(CGFloat, CGFloat, CGFloat)] {
+                guard let now = slice, timeLeft(1.15) else { break }
+                let from = now.shot.crop, center = CGPoint(x: from.midX + dx * step * from.width, y: from.midY + dy * step * from.height)
+                let crop = fitted(width: from.width * (1 + grow * step), center: center, in: area, aspect: aspect, minWidth: minWidth)
+                let tried = judged(crop, rules(crop))
+                if isSlice(crop), let b = boldness(crop, looks: tried.looks), b > now.bold { slice = (tried, b) }
+            }
+        }
+
         // 3. Offer runners-up only when they are different and nearly as good.
         let sorted = finalists.sorted { $0.score > $1.score }
         let worthShowing = different(sorted, overlap: 0.35, limit: 3).enumerated()
             .filter { $0.offset == 0 || $0.element.score > max(sorted[0].score - 0.45, 0.4) }.map(\.element)
-        return worthShowing.enumerated().compactMap { rank, shot in
+        // A bold slice goes first, with the wider views after it.
+        var offered = worthShowing
+        if let slice { offered = [slice.shot] + worthShowing.filter { similarity($0.crop, slice.shot.crop) < 0.35 }.prefix(2) }
+        return offered.enumerated().compactMap { rank, shot in
+            let isBold = slice != nil && rank == 0, isExtra = rank > (slice == nil ? 0 : 1)
             let whole = found.filter { shot.crop.contains($0.rect) }
             let big = found.filter { isTooBig($0, in: area, aspect: aspect) }
             let closeUp = big.contains { cover(of: shot.crop, by: $0.rect) > 0.5 }
             let clipped = !closeUp && found.contains { isClipped($0.rect, by: shot.crop) }
             // An alternative that only shows part of something is not worth offering.
-            if rank > 0, whole.isEmpty, clipped { return nil }
+            if isExtra, whole.isEmpty, clipped { return nil }
             // Nor is a scrap of a bigger subject, like a giraffe's tail.
             let heaviest = whole.map(\.weight).max() ?? 0
             let isScrap = found.contains { s in
                 guard s.weight >= heaviest, !isTooBig(s, in: area, aspect: aspect), !shot.crop.contains(s.rect) else { return false }
                 return cover(of: shot.crop, by: s.rect) > 0.3 && cover(of: s.rect, by: shot.crop) < 0.35
             }
-            if rank > 0, isScrap { return nil }
+            if isExtra, isScrap { return nil }
             // Nor is one that slices through the thing people would look at.
             let slices = found.contains { s in
                 guard s.weight >= heaviest, !isTooBig(s, in: area, aspect: aspect) else { return false }
                 return isClipped(s.rect, by: shot.crop) && cover(of: shot.crop, by: s.rect) > 0.02
             }
-            if rank > 0, slices { return nil }
+            if isExtra, slices { return nil }
             var main = whole.max { $0.weight < $1.weight }
             if let m = main, !m.color.isEmpty {
                 // Only mention a colour that is really the subject's, and big enough in the shot to notice.
@@ -183,7 +219,7 @@ enum BestShot {
             // With a tiny figure in it, the picture is of the place.
             let sees = (tiny ? nil : title(whole)) ?? coloredLabel(main, in: image) ?? label(of: picture, people: !tiny)
             // An extra shot has to be of something.
-            if rank > 0, sees == "Best view" { return nil }
+            if isExtra, sees == "Best view" { return nil }
             let hasLines = lines.map { $0.strength > 0.4 && follows($0.point, in: scaled(shot.crop, by: unit)) } ?? false
             let face = whole.filter { $0.weight >= faceWeight }.map(\.rect).max { $0.width < $1.width }
             let isBacklit = face.map {
@@ -191,7 +227,7 @@ enum BestShot {
                 return on < 80 && around > on + 55
             } ?? false
             let small = scaled(shot.crop, by: unit), layout = pixels.layout(in: small)
-            var also: [String] = []
+            var also = isBold ? ["bold lines and color"] : []
             if isOddGroup(shot.crop, in: found, lone: loneRects) { also.append("odd number feels natural") }
             if let inside, layout.space * openness(around: inside, in: shot.crop) > 0.5 { also.append("clean open space") }
             if pixels.symmetry(in: small) > 0.6 { also.append("balanced and symmetrical") }
@@ -200,7 +236,7 @@ enum BestShot {
             if let inside, pixels.contrast(of: scaled(inside, by: unit)) > 0.7 { also.append("stands out clearly") }
             if layout.depth > 0.7 { also.append("layers add depth") }
             if layout.harmony > 0.8 { also.append("colors work together") }
-            let cannotFit = main == nil && big.contains { cover(of: shot.crop, by: $0.rect) > 0.4 }
+            let cannotFit = !isBold && main == nil && big.contains { cover(of: shot.crop, by: $0.rect) > 0.4 }
             return Result(crop: scaled(shot.crop, by: unit), anchor: scaled(anchor, by: unit), score: shot.score,
                           sees: sees,
                           why: reasons(crop: shot.crop, subject: inside, faces: faces, clipped: clipped, closeUp: closeUp,
@@ -217,6 +253,22 @@ enum BestShot {
         "lines": 0.2, "tiny": 0.21, "space": 0.19, "pattern": 0.12, "depth": 0.1, "odd": 0.09, "standsOut": 0.1, "harmony": 0.07,
         "diagonal": 0.06, "sides": -0.08, "gaze": 0.15, "headroom": 0.12, "eyes": 0.1, "joints": -0.2, "throughHead": -0.1, "keepsBig": 0.31,
     ]
+
+    /// How striking a slice of a building or bridge is: slanted lines, matching or opposite colours, good light. Nil when it's plain.
+    static func bold(_ layout: Pixels.Layout, light: Double, looks: Double) -> Double? {
+        guard layout.diagonal > 0.3, layout.harmony > 0.5, layout.space < 0.8, looks > 0.45 else { return nil }
+        return 1.35 * looks + 1.1 * light + 0.6 * layout.diagonal + 0.3 * layout.harmony + 0.2 * layout.pattern
+    }
+
+    /// The scene is of a building or bridge, not a far-off lighthouse, or a street with a car in front.
+    private static func isStructure(_ image: CIImage) -> Bool {
+        let request = VNClassifyImageRequest()
+        try? VNImageRequestHandler(ciImage: Renderer.thumbnail(image, longSide: 1024)).perform([request])
+        let seen = Dictionary((request.results ?? []).map { ($0.identifier, $0.confidence) }) { a, _ in a }
+        func has(_ names: [String]) -> Bool { names.contains { seen[$0, default: 0] > 0.4 } }
+        return has(["building", "bridge", "cityscape", "skyscraper", "arch", "dome", "smokestack", "roof", "domicile", "apartment", "castle", "tower", "house"])
+            && !has(["lighthouse", "people", "animal", "food", "vehicle"])
+    }
 
     struct People {
         struct Face { var rect: CGRect; var facing: Double }   // facing -1 (left)...1 (right) in the picture
@@ -483,7 +535,7 @@ enum BestShot {
         "printed_page", "foliage", "sports_equipment", "recreation", "portal", "toy", "luggage", "bag",
     ]
 
-    struct Scored { var crop: CGRect; var score: Double }
+    struct Scored { var crop: CGRect; var score: Double; var looks = 0.0 }
 
     /// Keeps the order, dropping anything too similar to an earlier entry.
     static func different(_ list: [Scored], overlap limit: CGFloat, limit count: Int) -> [Scored] {

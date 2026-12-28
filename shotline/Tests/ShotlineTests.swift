@@ -249,6 +249,16 @@ final class ShotlineTests: XCTestCase {
         XCTAssertGreaterThan(Pixels(land).layout(in: whole).depth, 0.8)
     }
 
+    func testBoldSlicesNeedLinesAndColor() throws {
+        var layout = Pixels.Layout()
+        layout.diagonal = 0.49; layout.harmony = 0.99
+        let liked = try XCTUnwrap(BestShot.bold(layout, light: 0.27, looks: 0.7))
+        XCTAssertLessThan(try XCTUnwrap(BestShot.bold(layout, light: 0.27, looks: 0.5)), liked)
+        XCTAssertNil(BestShot.bold(layout, light: 0.27, looks: 0.2))   // doesn't look good
+        layout.diagonal = 0.1
+        XCTAssertNil(BestShot.bold(layout, light: 0.27, looks: 0.7))   // no strong lines
+    }
+
     func testPortraitRules() {
         let crop = CGRect(x: 0, y: 0, width: 1, height: 1)
         func rules(_ x: CGFloat, _ y: CGFloat, facing: Double = 0, joints: [CGPoint] = [], horizon: CGFloat? = nil) -> [String: Double] {
