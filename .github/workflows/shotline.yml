@@ -12,7 +12,7 @@ jobs:
       fail-fast: false
       matrix:
         os: [macos-26, macos-15]
-    timeout-minutes: 25
+    timeout-minutes: 45
     defaults:
       run:
         working-directory: shotline
@@ -46,6 +46,8 @@ jobs:
           for n in 0bc11278daceeb3e 1c63f023a27a8a05 f1e22e8f86bde26f; do curl -fsSL --retry 3 -o photos/oi$n.jpg https://open-images-dataset.s3.amazonaws.com/validation/$n.jpg; done
           for n in 1 3 31; do curl -fsSL --retry 3 -o photos/city$n.png https://raw.githubusercontent.com/luanfujun/deep-photo-styletransfer/master/examples/input/in$n.png; done
           curl -fsSL --retry 3 -o photos/warplane.jpg https://raw.githubusercontent.com/EliSchwartz/imagenet-sample-images/master/n04552348_warplane.JPEG
+          # Picked at random, and never used for tuning, to check the rest isn't luck.
+          for n in 231dd7cfb498ec03 5e4f7d3ae7228762 9567247341c57b48 9840be8c59cac83b c12e359668a737e9 1e302a04e3ebb1dc 41bf2fc7fcca1523 b33fbed2414fbea6 b97ccec3eec875e9 a5bf08c72857c68b 7ca7184acece03b8 ea6a49a05646264e; do curl -fsSL --retry 3 -o photos/new$n.jpg https://open-images-dataset.s3.amazonaws.com/test/$n.jpg; done
           swiftc -O -swift-version 5 -target arm64-apple-macosx15.0 Sources/{Geometry,Renderer,Beauty,BestShot,Taste,BestFrame}.swift Tools/main.swift -o judge
           printf '%s\0' photos/* | xargs -0 -n 1 -P 3 ./judge
           # Rate night views up and plain daylight down: other night views should then score highest.
@@ -54,6 +56,11 @@ jobs:
           mkdir plain
           for n in 14 25 26 27 28 35 59 21; do curl -fsSL --retry 3 -o plain/plain$n.png https://raw.githubusercontent.com/luanfujun/deep-photo-styletransfer/master/examples/input/in$n.png; done
           printf '%s\0' plain/* | xargs -0 -n 1 -P 3 ./judge | grep glance
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: picks-${{ matrix.os }}
+          path: shotline/out
   build:
     if: ${{ !contains(github.event.head_commit.message, '[judge only]') }}
     runs-on: ${{ matrix.os }}

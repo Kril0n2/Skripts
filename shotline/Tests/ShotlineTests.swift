@@ -249,6 +249,35 @@ final class ShotlineTests: XCTestCase {
         XCTAssertGreaterThan(Pixels(land).layout(in: whole).depth, 0.8)
     }
 
+    func testPortraitRules() {
+        let crop = CGRect(x: 0, y: 0, width: 1, height: 1)
+        func rules(_ x: CGFloat, _ y: CGFloat, facing: Double = 0, joints: [CGPoint] = [], horizon: CGFloat? = nil) -> [String: Double] {
+            BestShot.portrait(.init(faces: [.init(rect: CGRect(x: x - 0.1, y: y, width: 0.2, height: 0.2), facing: facing)], joints: joints), in: crop, horizon: horizon)
+        }
+        XCTAssertGreaterThan(rules(0.33, 0.2, facing: 1)["gaze"]!, 0.9)    // looks into the picture
+        XCTAssertLessThan(rules(0.33, 0.2, facing: -1)["gaze"]!, -0.9)     // looks out of it
+        XCTAssertGreaterThan(rules(0.5, 0.2)["headroom"]!, 0.5)
+        XCTAssertLessThan(rules(0.5, 0.02)["headroom"]!, 0)
+        XCTAssertGreaterThan(rules(0.5, 0.28)["eyes"]!, rules(0.5, 0.7)["eyes"]!)
+        XCTAssertEqual(rules(0.5, 0.2, joints: [CGPoint(x: 0.5, y: 0.99), CGPoint(x: 0.6, y: 0.99)])["joints"], 1)
+        XCTAssertEqual(rules(0.5, 0.2, joints: [CGPoint(x: 0.5, y: 0.8)])["joints"], 0)
+        XCTAssertEqual(rules(0.5, 0.2, horizon: 0.3)["throughHead"], 1)
+    }
+
+    func testColorsBalanceAndContrast() {
+        let size = CGRect(x: 0, y: 0, width: 200, height: 150), whole = CGRect(x: 0, y: 0, width: 1, height: 1)
+        func with(_ color: CIColor, _ r: CGRect, over back: CIImage) -> CIImage { CIImage(color: color).cropped(to: r).composited(over: back) }
+        let blue = CIImage(color: CIColor(red: 0.1, green: 0.4, blue: 0.9)).cropped(to: size)
+        let box = CGRect(x: 20, y: 40, width: 50, height: 60), spot = CGRect(x: 0.1, y: 1 - 100 / 150.0, width: 0.25, height: 0.4)
+        let orange = Pixels(with(CIColor(red: 1, green: 0.55, blue: 0.1), box, over: blue))
+        XCTAssertGreaterThan(orange.layout(in: whole).harmony, 0.9)        // opposites
+        XCTAssertLessThan(orange.layout(in: whole).balance, 0.1)           // everything is at the left
+        XCTAssertGreaterThan(orange.contrast(of: spot), 0.9)
+        XCTAssertLessThan(Pixels(blue).contrast(of: spot), 0.1)
+        let mixed = Pixels(with(CIColor(red: 0.1, green: 0.8, blue: 0.1), CGRect(x: 100, y: 0, width: 50, height: 150), over: with(CIColor(red: 0.9, green: 0.1, blue: 0.3), CGRect(x: 0, y: 0, width: 70, height: 150), over: blue)))
+        XCTAssertLessThan(mixed.layout(in: whole).harmony, 0.5)
+    }
+
     func testOddGroupsAreNoticed() {
         let crop = CGRect(x: 0, y: 0, width: 400, height: 300)
         func dogs(_ n: Int) -> [BestShot.Subject] { (0..<n).map { BestShot.Subject(rect: CGRect(x: 20 + 60 * $0, y: 100, width: 40, height: 40), weight: 0.4, name: "dog") } }

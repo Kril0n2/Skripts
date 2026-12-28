@@ -16,14 +16,29 @@ if CommandLine.arguments.dropFirst().first == "--taste" {
 for path in CommandLine.arguments.dropFirst() {
     let url = URL(filePath: path), name = url.lastPathComponent
     guard let image = (try? Data(contentsOf: url)).flatMap(Renderer.load) else { print("BESTSHOT cannot read \(name)"); continue }
+    var traced: [String] = []
     let start = Date()
     let full = CGRect(x: 0, y: 0, width: 1, height: 1)
-    let shots = BestShot.find(in: image, visible: full, aspect: image.extent.width / image.extent.height, zoomRoom: 20, budget: 25,
+    let shots = BestShot.find(in: image, visible: full, aspect: image.extent.width / image.extent.height, zoomRoom: 20, budget: 45, tries: 200,
+                              trace: { c, m, looks in
+                                  let all = m.map { "\"\($0.key)\":\(String(format: "%.3f", $0.value))" }.joined(separator: ",")
+                                  traced.append(String(format: "{\"photo\":\"%@\",\"crop\":[%.4f,%.4f,%.4f,%.4f],\"looks\":%.4f,\"m\":{%@}}", name, c.minX, c.minY, c.width, c.height, looks, all))
+                              },
                               spotted: { print("BESTSHOT  \(name) spotted \($0.map(\.name))") })
     let took = Date().timeIntervalSince(start)
     for (i, r) in shots.enumerated() {
         let c = r.crop, a = r.anchor
         print("BESTSHOT \(name) \(c.minX) \(c.minY) \(c.width) \(c.height) anchor \(a.minX) \(a.minY) \(a.width) \(a.height) #\(i + 1) score \(r.score)")
+    }
+    // What was tried, and the first choice as it would be saved, for tuning the weights and looking at the results.
+    let out = URL(filePath: "out"), base = url.deletingPathExtension().lastPathComponent
+    try? FileManager.default.createDirectory(at: out, withIntermediateDirectories: true)
+    try? traced.joined(separator: "\n").write(to: out.appending(path: base + ".jsonl"), atomically: true, encoding: .utf8)
+    for (i, r) in shots.enumerated() {
+        let e = image.extent, c = CGRect(x: r.crop.minX * e.width, y: (1 - r.crop.maxY) * e.height, width: r.crop.width * e.width, height: r.crop.height * e.height)
+        let picture = image.cropped(to: c).transformed(by: CGAffineTransform(translationX: -c.minX, y: -c.minY))
+        let graded = Renderer.render(picture, Enhancer.best(for: picture, style: .original))
+        try? Renderer.context.jpegRepresentation(of: graded, colorSpace: Renderer.colorSpace)?.write(to: out.appending(path: "\(base)_\(i + 1).jpg"))
     }
     print("BESTSHOT  \(name) glance \(BestShot.glance(at: Renderer.thumbnail(image, longSide: 640)))")
     let soft = image.clampedToExtent().applyingGaussianBlur(sigma: 2).cropped(to: image.extent)

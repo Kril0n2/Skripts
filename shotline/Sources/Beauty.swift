@@ -141,6 +141,10 @@ struct Pixels {
         var space = 0.0     // 0...1: how much of it is plain, like clear sky or a blank wall
         var pattern = 0.0   // 0...1: something repeats across it, like windows or columns
         var depth = 0.0     // 0...1: a detailed foreground, then a middle, then a background, each unlike the next
+        var harmony = 0.0   // 0...1: the colours are neighbours, or opposites like orange and blue
+        var balance = 0.0   // 0...1: about as much going on at the left as at the right
+        var diagonal = 0.0  // 0...1: slanted edges, which feel livelier than level ones
+        var messySides = 0.0 // 0...1: things sliced through by the left or right edge
     }
 
     /// Measures a normalized, top-left rect.
@@ -150,6 +154,7 @@ struct Pixels {
         guard r.width * CGFloat(width) >= 16, r.height * CGFloat(height) >= 16 else { return out }
         var grid = [Double](repeating: 0, count: across * down)
         var bands = [SIMD3<Double>](repeating: .zero, count: 3), foreground = Spread()
+        var hues = [Double](repeating: 0, count: 12)
         for v in 0..<down {
             let y = min(max(Int((r.minY + r.height * (CGFloat(v) + 0.5) / CGFloat(down)) * CGFloat(height)), 0), height - 1)
             for u in 0..<across {
@@ -159,6 +164,11 @@ struct Pixels {
                 // Rows 0-9 are the background, 11-20 the middle, 22-31 the foreground.
                 if v % 11 != 10 { bands[v / 11] += SIMD3(Double(rgba[i]), Double(rgba[i + 1]), Double(rgba[i + 2])) / Double(10 * across) }
                 if v > 21 { foreground.add(luma(x, y)) }
+                let c = SIMD3(Double(rgba[i]), Double(rgba[i + 1]), Double(rgba[i + 2])), range = c.max() - c.min()
+                if range > 25 {
+                    let turn = c.x == c.max() ? (c.y - c.z) / range : c.y == c.max() ? 2 + (c.z - c.x) / range : 4 + (c.x - c.y) / range
+                    hues[(Int((turn * 2).rounded()) + 12) % 12] += range
+                }
             }
         }
         func ramp(_ v: Double, from low: Double, to high: Double) -> Double { min(max((v - low) / (high - low), 0), 1) }
@@ -172,6 +182,32 @@ struct Pixels {
             }
         }
         out.space = ramp(plain / 96, from: 0.45, to: 0.7)
+
+        let colour = hues.reduce(0, +)
+        if colour > 12 * Double(across * down) {
+            func three(_ i: Int) -> Double { hues[(i + 11) % 12] + hues[i % 12] + hues[(i + 1) % 12] }
+            let best = (0..<12).map { i -> Double in three(i) + (three(i + 6) > 0.1 * colour ? three(i + 6) : 0) }.max() ?? 0
+            out.harmony = ramp(best / colour, from: 0.8, to: 1)
+        }
+
+        var edges = 0.0, slanted = 0.0, left = 0.0, right = 0.0
+        let stepX = Double(r.width) * Double(width) / Double(across), stepY = Double(r.height) * Double(height) / Double(down)
+        for v in 1..<(down - 1) {
+            for u in 1..<(across - 1) {
+                let gx = (grid[v * across + u + 1] - grid[v * across + u - 1]) / stepX
+                let gy = (grid[(v + 1) * across + u] - grid[(v - 1) * across + u]) / stepY
+                let size = hypot(gx, gy)
+                if u < across / 2 { left += size } else { right += size }
+                guard size * stepX > 20 else { continue }
+                edges += size
+                if min(abs(gx), abs(gy)) / size > 0.42 { slanted += size }
+            }
+        }
+        if edges > 0 { out.diagonal = ramp(slanted / edges, from: 0.2, to: 0.45) }
+        if max(left, right) > 0 { out.balance = ramp(min(left, right) / max(left, right), from: 0.3, to: 0.75) }
+        var first = Spread(), last = Spread()
+        for v in 0..<down { first.add(grid[v * across]); last.add(grid[v * across + across - 1]) }
+        out.messySides = 0.5 * min(first.deviation / 60, 1) + 0.5 * min(last.deviation / 60, 1)
 
         // How alike the picture is to itself moved sideways. A pattern matches again after not matching.
         var varies = 0.0
@@ -195,6 +231,24 @@ struct Pixels {
         func apart(_ a: SIMD3<Double>, _ b: SIMD3<Double>) -> Double { let d = a - b; return (d * d).sum().squareRoot() }
         out.depth = ramp(min(apart(bands[0], bands[1]), apart(bands[1], bands[2])), from: 25, to: 60) * ramp(foreground.deviation, from: 8, to: 20)
         return out
+    }
+
+    /// 0...1: how much a normalized, top-left rect differs in colour from what's around it.
+    func contrast(of r: CGRect) -> Double {
+        let around = r.insetBy(dx: -r.width * 0.35, dy: -r.height * 0.35), core = r.insetBy(dx: r.width * 0.15, dy: r.height * 0.15)
+        var inside = SIMD3<Double>.zero, outside = SIMD3<Double>.zero, a = 0.0, b = 0.0
+        for v in 0..<24 {
+            for u in 0..<24 {
+                let p = CGPoint(x: around.minX + around.width * (CGFloat(u) + 0.5) / 24, y: around.minY + around.height * (CGFloat(v) + 0.5) / 24)
+                guard p.x >= 0, p.x < 1, p.y >= 0, p.y < 1 else { continue }
+                let i = (Int(p.y * CGFloat(height)) * width + Int(p.x * CGFloat(width))) * 4
+                let c = SIMD3(Double(rgba[i]), Double(rgba[i + 1]), Double(rgba[i + 2]))
+                if core.contains(p) { inside += c; a += 1 } else if !r.contains(p) { outside += c; b += 1 }
+            }
+        }
+        guard a > 0, b > 0 else { return 0 }
+        let d = inside / a - outside / b
+        return min(max(((d * d).sum().squareRoot() - 20) / 70, 0), 1)
     }
 
     /// How far down the picture a level skyline or shore runs, 0...1, when there is a clear one.

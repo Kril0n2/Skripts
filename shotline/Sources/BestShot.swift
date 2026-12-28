@@ -25,13 +25,13 @@ enum BestShot {
     /// Up to three different shots, best first. Rects are normalized with a top-left origin.
     /// `visible` is the part of the image on screen, `aspect` is width / height of the photo,
     /// `zoomRoom` is how much further the camera can zoom, `pitch` how many degrees it points up (or down, below zero).
-    static func find(in image: CIImage, visible: CGRect, aspect: CGFloat, zoomRoom: CGFloat, pitch: Double? = nil, taste: Taste = Taste(), budget: TimeInterval = 8,
-                     progress: (String) -> Void = { _ in }, spotted: ([Spotted]) -> Void = { _ in }) -> [Result] {
+    static func find(in image: CIImage, visible: CGRect, aspect: CGFloat, zoomRoom: CGFloat, pitch: Double? = nil, taste: Taste = Taste(), budget: TimeInterval = 8, tries: Int = 90,
+                     trace: ((CGRect, [String: Double], Double) -> Void)? = nil, progress: (String) -> Void = { _ in }, spotted: ([Spotted]) -> Void = { _ in }) -> [Result] {
         let start = Date()
         let size = image.extent.size
         let area = scaled(visible.intersection(CGRect(x: 0, y: 0, width: 1, height: 1)), by: size)
         progress("Scanning the scene…")
-        let scene = look(at: image)
+        let scene = look(at: image), people = poses(in: image)
         let pixels = Pixels(image)
         let pops = pixels.pops().map { Subject(rect: $0.rect, weight: 0.3, color: $0.color) }
         // A plane in the sky or a boat at sea, if it's clearly something.
@@ -48,40 +48,48 @@ enum BestShot {
             .filter { area.intersection($0.rect).width > 0 }
         let lines = pixels.leadingLines(), horizon = pixels.horizon()
         // The most beautiful picture wins, whether or not there's anyone in it.
-        let framing = 0.6, beauty = 1.2
+        let beauty = 1.2
         let unit = CGSize(width: 1 / size.width, height: 1 / size.height)
         let minWidth = area.width / max(zoomRoom, 1.2)
 
-        func rules(_ crop: CGRect) -> Double {
-            let drawn = scene.attention.share(in: scaled(crop, by: unit))
-            let share = Double(crop.width * crop.height / (area.width * area.height))
-            let framed = composition(crop, subjects: found, area: area)
+        /// Every rule of composition, measured. What each is worth is in `weights`.
+        func measures(_ crop: CGRect) -> [String: Double] {
+            let small = scaled(crop, by: unit), layout = pixels.layout(in: small), symmetry = pixels.symmetry(in: small)
+            var m = ["framed": composition(crop, subjects: found, area: area), "light": pixels.light(in: small).score,
+                     "pattern": layout.pattern, "depth": layout.depth, "harmony": layout.harmony, "diagonal": layout.diagonal, "sides": layout.messySides]
             // Where the eye goes: an empty patch of sky scores low here, however pretty.
-            var score = framing * framed + 0.45 * (drawn - 0.5 * share) + pixels.light(in: scaled(crop, by: unit)).score
+            m["drawn"] = scene.attention.share(in: small)
+            m["share"] = Double(crop.width * crop.height / (area.width * area.height))
             // Someone tiny in a big scene shows how big it is.
-            if hasTinyFigure(crop, in: found) { score += 0.2 }
-            let small = scaled(crop, by: unit)
+            m["tiny"] = hasTinyFigure(crop, in: found) ? 1 : 0
+            m["odd"] = isOddGroup(crop, in: found, lone: loneRects) ? 1 : 0
             let main = found.filter { crop.contains($0.rect) && !isTooBig($0, in: area, aspect: aspect) }.max { $0.weight < $1.weight }
-            if let main { score += 0.25 * placement(of: main.rect, in: crop, symmetry: pixels.symmetry(in: small)) }
-            else { score += 0.12 * pixels.symmetry(in: small) }
+            if let main {
+                m["placed"] = placement(of: main.rect, in: crop, symmetry: symmetry)
+                // A small subject with nothing around it, which would otherwise only count as too small.
+                m["space"] = layout.space * openness(around: main.rect, in: crop)
+                m["standsOut"] = pixels.contrast(of: scaled(main.rect, by: unit))
+            } else {
+                m["symmetry"] = symmetry
+                m["balance"] = layout.balance
+            }
             // A skyline or shore belongs on a third, not across the middle or along the edge.
             if let horizon, small.minY < horizon, small.maxY > horizon {
                 let y = Double((horizon - small.minY) / small.height)
-                score += 0.15 * (nearness(min(abs(y - 0.36), abs(y - 0.64)), full: 0.05, none: 0.14) - nearness(min(y, 1 - y), full: 0.03, none: 0.12))
+                m["horizon"] = nearness(min(abs(y - 0.36), abs(y - 0.64)), full: 0.05, none: 0.14) - nearness(min(y, 1 - y), full: 0.03, none: 0.12)
             }
-            if let lines, follows(lines.point, in: small) { score += 0.2 * lines.strength }
-            let layout = pixels.layout(in: small)
-            score += 0.12 * layout.pattern + 0.12 * layout.depth
-            // A small subject with nothing around it, which would otherwise only count as too small.
-            if let main { score += 0.25 * layout.space * openness(around: main.rect, in: crop) }
-            if isOddGroup(crop, in: found, lone: loneRects) { score += 0.08 }
-            return score
+            if let lines, follows(lines.point, in: small) { m["lines"] = lines.strength }
+            m.merge(portrait(people, in: small, horizon: horizon)) { $1 }
+            return m
         }
+        func rules(_ crop: CGRect) -> Double { measures(crop).reduce(0) { $0 + $1.value * (weights[$1.key] ?? 0) } }
         // Compared with the whole view, so ratings only say which part of it to pick.
         let liking = taste.ratings.isEmpty ? 0 : 0.5 * taste.trust, usual = liking > 0 ? taste.score(Taste.look(of: cut(area, from: image))) : 0
         func judged(_ crop: CGRect, _ rules: Double) -> Scored {
             let picture = Renderer.thumbnail(cut(crop, from: image), longSide: 384)
-            var score = rules + beauty * appeal(of: picture)
+            let looks = appeal(of: picture)
+            trace?(scaled(crop, by: unit), measures(crop), looks)
+            var score = rules + beauty * looks
             if liking > 0 { score += liking * min(max(2 * (taste.score(Taste.look(of: picture)) - usual), -1), 1) }
             return Scored(crop: crop, score: score)
         }
@@ -94,8 +102,8 @@ enum BestShot {
         progress("Comparing shots…")
         // Every third one tried is a distant detail, like a castle's towers. It only wins by looking best.
         func isDetail(_ crop: CGRect) -> Bool { crop.width < area.width * detail }
-        var wide = different(ranked.filter { !isDetail($0.crop) }, overlap: 0.8, limit: 60)[...]
-        var tight = different(ranked.filter { isDetail($0.crop) }, overlap: 0.5, limit: 30)[...]
+        var wide = different(ranked.filter { !isDetail($0.crop) }, overlap: 0.8, limit: tries * 2 / 3)[...]
+        var tight = different(ranked.filter { isDetail($0.crop) }, overlap: 0.5, limit: tries / 3)[...]
         while let c = (pool.count % 3 == 2 ? tight.popFirst() ?? wide.popFirst() : wide.popFirst() ?? tight.popFirst()) {
             if !pool.isEmpty, !timeLeft(0.6) { break }
             pool.append(judged(c.crop, c.score))
@@ -181,7 +189,10 @@ enum BestShot {
             if let inside, layout.space * openness(around: inside, in: shot.crop) > 0.5 { also.append("clean open space") }
             if pixels.symmetry(in: small) > 0.6 { also.append("balanced and symmetrical") }
             if layout.pattern > 0.5 { also.append("repeating pattern") }
+            if portrait(people, in: small, horizon: horizon)["gaze", default: 0] > 0.5 { also.append("room to look into") }
+            if let inside, pixels.contrast(of: scaled(inside, by: unit)) > 0.7 { also.append("stands out clearly") }
             if layout.depth > 0.7 { also.append("layers add depth") }
+            if layout.harmony > 0.8 { also.append("colors work together") }
             let cannotFit = main == nil && big.contains { cover(of: shot.crop, by: $0.rect) > 0.4 }
             return Result(crop: scaled(shot.crop, by: unit), anchor: scaled(anchor, by: unit), score: shot.score,
                           sees: sees,
@@ -191,6 +202,67 @@ enum BestShot {
                           move: move(sees: sees, main: tiny ? "" : main?.name ?? "", pitch: pitch, isBacklit: isBacklit, cannotFit: cannotFit,
                                      isFar: area.width / shot.crop.width > zoomRoom / 2.5, lines: hasLines, frame: light.frame))
         }
+    }
+
+    /// What each measure is worth. Tuned by looking at what it picks from some sixty public photos (Tools/main.swift).
+    static let weights: [String: Double] = [
+        "framed": 0.6, "drawn": 0.45, "share": -0.225, "light": 1, "placed": 0.25, "horizon": 0.15, "symmetry": 0.12, "balance": 0.08,
+        "lines": 0.2, "tiny": 0.2, "space": 0.25, "pattern": 0.12, "depth": 0.12, "odd": 0.08, "standsOut": 0.1, "harmony": 0.08,
+        "diagonal": 0.06, "sides": -0.08, "gaze": 0.15, "headroom": 0.12, "eyes": 0.1, "joints": -0.2, "throughHead": -0.1,
+    ]
+
+    struct People {
+        struct Face { var rect: CGRect; var facing: Double }   // facing -1 (left)...1 (right) in the picture
+        var faces: [Face] = [], joints: [CGPoint] = []          // normalized, top-left
+    }
+
+    /// Which way people look, and where their knees, ankles, elbows and wrists are.
+    private static func poses(in image: CIImage) -> People {
+        let faces = VNDetectFaceLandmarksRequest(), bodies = VNDetectHumanBodyPoseRequest()
+        let handler = VNImageRequestHandler(ciImage: image)
+        for r in [faces, bodies] as [VNRequest] { try? handler.perform([r]) }
+        var out = People()
+        for f in faces.results ?? [] {
+            // The nose moves towards the side they look to.
+            var facing = 0.0
+            if let nose = f.landmarks?.nose?.normalizedPoints, !nose.isEmpty {
+                let x = nose.map { Double($0.x) }.reduce(0, +) / Double(nose.count)
+                facing = min(max((x - 0.5) / 0.15, -1), 1)
+            }
+            out.faces.append(People.Face(rect: Geometry.flipped(f.boundingBox), facing: facing))
+        }
+        for body in bodies.results ?? [] {
+            let names: [VNHumanBodyPoseObservation.JointName] = [.leftKnee, .rightKnee, .leftAnkle, .rightAnkle, .leftElbow, .rightElbow, .leftWrist, .rightWrist]
+            for name in names {
+                guard let p = try? body.recognizedPoint(name), p.confidence > 0.3 else { continue }
+                out.joints.append(CGPoint(x: p.location.x, y: 1 - p.location.y))
+            }
+        }
+        return out
+    }
+
+    /// The rules for people: room to look into, space above the head, eyes on the upper third, and no cuts at the joints.
+    static func portrait(_ people: People, in crop: CGRect, horizon: CGFloat?) -> [String: Double] {
+        var m: [String: Double] = [:]
+        let cut = people.joints.filter { p in
+            let nearBottom = abs(p.y - crop.maxY) < crop.height * 0.025 && p.x > crop.minX && p.x < crop.maxX
+            let nearSide = min(abs(p.x - crop.minX), abs(p.x - crop.maxX)) < crop.width * 0.025 && p.y > crop.minY && p.y < crop.maxY
+            return nearBottom || nearSide
+        }
+        m["joints"] = Double(min(cut.count, 2)) / 2
+        let whole = people.faces.filter { crop.contains($0.rect) && $0.rect.height > crop.height * 0.06 }
+        guard let face = whole.max(by: { $0.rect.height < $1.rect.height }) else { return m }
+        let r = face.rect, tall = Double(r.height / crop.height), top = Double((r.minY - crop.minY) / crop.height)
+        // The box starts at the eyebrows; hair adds about a third.
+        let above = top - tall * 0.35
+        m["headroom"] = nearness(abs(above - 0.09), full: 0.05, none: 0.17) - (above < 0 && tall < 0.5 ? 1 : 0)
+        m["eyes"] = nearness(abs(top + tall * 0.3 - 0.36), full: 0.05, none: 0.18)
+        if whole.count == 1 {
+            let x = Double((r.midX - crop.minX) / crop.width), ahead = face.facing > 0 ? 1 - x : x
+            m["gaze"] = abs(face.facing) * min(max((ahead - 0.5) / 0.15, -1), 1)
+        }
+        if let horizon, horizon > r.minY, horizon < r.maxY { m["throughHead"] = 1 }
+        return m
     }
 
     /// 1 up to `full`, falling to 0 at `none`.
