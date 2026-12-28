@@ -12,7 +12,7 @@ jobs:
       fail-fast: false
       matrix:
         os: [macos-26, macos-15]
-    timeout-minutes: 45
+    timeout-minutes: 60
     defaults:
       run:
         working-directory: shotline
@@ -46,8 +46,10 @@ jobs:
           for n in 0bc11278daceeb3e 1c63f023a27a8a05 f1e22e8f86bde26f; do curl -fsSL --retry 3 -o photos/oi$n.jpg https://open-images-dataset.s3.amazonaws.com/validation/$n.jpg; done
           for n in 1 3 31; do curl -fsSL --retry 3 -o photos/city$n.png https://raw.githubusercontent.com/luanfujun/deep-photo-styletransfer/master/examples/input/in$n.png; done
           curl -fsSL --retry 3 -o photos/warplane.jpg https://raw.githubusercontent.com/EliSchwartz/imagenet-sample-images/master/n04552348_warplane.JPEG
-          # Picked at random, and never used for tuning, to check the rest isn't luck.
-          for n in 231dd7cfb498ec03 5e4f7d3ae7228762 9567247341c57b48 9840be8c59cac83b c12e359668a737e9 1e302a04e3ebb1dc 41bf2fc7fcca1523 b33fbed2414fbea6 b97ccec3eec875e9 a5bf08c72857c68b 7ca7184acece03b8 ea6a49a05646264e; do curl -fsSL --retry 3 -o photos/new$n.jpg https://open-images-dataset.s3.amazonaws.com/test/$n.jpg; done
+          # Everyday photos picked at random: rnd ones were used for tuning, new ones only to check the result.
+          get() { curl -fsSL --retry 3 -o photos/$1$2.jpg https://open-images-dataset.s3.amazonaws.com/test/$2.jpg; }
+          for n in 231dd7cfb498ec03 5e4f7d3ae7228762 9567247341c57b48 9840be8c59cac83b c12e359668a737e9 1e302a04e3ebb1dc 41bf2fc7fcca1523 b33fbed2414fbea6 b97ccec3eec875e9 a5bf08c72857c68b 7ca7184acece03b8 ea6a49a05646264e 5fba41cb69006924 2c73691689e63c51 74c79b51b61b2838 c2625c4fec379eff 0dec518ada218425 1550ac9e08b46b8d f5d2caa973f82ffe 9f88bfc8dd761f31 1bb4880cada742d1 6c373099abfd16c8 ad82750e3366ca7a 10d47e98ea9ae24f 96f547a5ac7c8446 3f3dac4b326b713a 0ab71726276e827f 195c13f2dfe5e14e 809742431930a66e 7be9d1c34f7db254 148d23bae036cb45 46c0d8dec7d94bb3 1acdccc87609254b a418892e3496bf48 7dd0be249685e9c0 11424b836caa2419; do get rnd $n; done
+          for n in f75ccf0bf9d264bf a8558eb6073d0f9b 247eac684e73f787 41bdfa3055b368f1 bc4731d33f4f3f14 bb49641de5d0abe8 ad97f1aad443c968 12210ff91bf67e45 abdefb7fab523835 ae5743690610748e 756500fe239f62af 0e4acac90647701c 4123b598f18155d3 0d5c6d2d59287978 a5cd0a962bafa40b 27439d0af65ca73e 557d8b5dcd0d96a4 7c27cb5fe794a425 2a8ac2d049ab3aa7 a10d0158cb73c523; do get new $n; done
           swiftc -O -swift-version 5 -target arm64-apple-macosx15.0 Sources/{Geometry,Renderer,Beauty,BestShot,Taste,BestFrame}.swift Tools/main.swift -o judge
           printf '%s\0' photos/* | xargs -0 -n 1 -P 3 ./judge
           # Rate night views up and plain daylight down: other night views should then score highest.

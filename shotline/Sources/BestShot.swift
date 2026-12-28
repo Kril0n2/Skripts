@@ -6,6 +6,8 @@ enum BestShot {
     struct Subject { var rect: CGRect; var weight: Double; var name = "", color = "" }
     /// Faces are never background: cutting one always costs, and more of them is a better group shot.
     static let faceWeight = 0.45
+    /// Sometimes nearly everything in view is the best picture already.
+    static let wholeView: CGFloat = 0.97
     /// Narrower than this share of the view is a distant detail.
     private static let detail: CGFloat = 0.3
 
@@ -495,7 +497,7 @@ enum BestShot {
 
     static func fitted(width: CGFloat, center: CGPoint, in area: CGRect, aspect: CGFloat, minWidth: CGFloat) -> CGRect {
         let widest = min(area.width, area.height * aspect)
-        let w = min(max(width, minWidth), widest * 0.92), h = w / aspect
+        let w = min(max(width, minWidth), widest * wholeView), h = w / aspect
         return CGRect(x: min(max(center.x - w / 2, area.minX), area.maxX - w),
                       y: min(max(center.y - h / 2, area.minY), area.maxY - h), width: w, height: h)
     }
@@ -522,7 +524,7 @@ enum BestShot {
                 }
             }
         }
-        let scales: [CGFloat] = [0.85, 0.7, 0.55, 0.42, 0.3]
+        let scales: [CGFloat] = [wholeView, 0.85, 0.7, 0.55, 0.42, 0.3]
         let spots: [CGFloat] = [0.5, 0.35, 0.65, 0.2, 0.8]
         for scale in scales {
             for y in spots {
@@ -545,7 +547,7 @@ enum BestShot {
     /// No zoomed-in shot could hold all of it. Faces, people and pets always count as cut off instead.
     static func isTooBig(_ s: Subject, in area: CGRect, aspect: CGFloat) -> Bool {
         let widest = min(area.width, area.height * aspect)
-        return s.name.isEmpty && (s.rect.width > widest * 0.9 || s.rect.height > widest / aspect * 0.9)
+        return s.name.isEmpty && (s.rect.width > widest * 0.95 || s.rect.height > widest / aspect * 0.95)
     }
 
     /// How much of the crop `r` fills, 0...1.
@@ -593,7 +595,7 @@ enum BestShot {
         var score = 1.5 * main + 0.15 * company
         score += 0.12 * min(max(faces - 1, 0), 3)
         score -= cutCost + 2.5 * cutFaces
-        score -= 0.4 * max(0, share - 0.55)
+        score -= 0.2 * max(0, share - 0.55)
         score -= 0.12 * max(0, log2(Double(area.width / crop.width) / 8))
         return score
     }
@@ -662,7 +664,7 @@ enum BestShot {
 
         func top(_ rects: [CGRect]?, _ count: Int, _ weight: Double, _ name: String = "") -> [Subject] {
             let area = { (r: CGRect) -> CGFloat in r.width * r.height }
-            let usable: [CGRect] = (rects ?? []).map { Geometry.flipped($0) }.filter { area($0) < 0.5 && $0.width > 0.01 }
+            let usable: [CGRect] = (rects ?? []).map { Geometry.flipped($0) }.filter { area($0) < 0.85 && $0.width > 0.01 }
             let largest: [CGRect] = usable.sorted { area($0) > area($1) }
             return largest.prefix(count).map { Subject(rect: $0, weight: weight, name: name) }
         }
@@ -789,13 +791,19 @@ enum Enhancer {
         base.vignette = 0.12
         if style != .original { base.look = style; return base }
 
-        let small = Renderer.thumbnail(image, longSide: 512)
+        let small = Renderer.thumbnail(image, longSide: 512), whole = CGRect(x: 0, y: 0, width: 1, height: 1)
+        let before = Pixels(small).light(in: whole)
         var best = (edits: base, score: -Double.infinity)
-        for look in [Look.cine, .honey, .sienna, .arctic, .dusk, .moss] {
-            var e = base
-            e.look = look; e.strength = 0.45
-            let score = BestShot.appeal(of: Renderer.render(small, e))
-            if score > best.score { best = (e, score) }
+        for auto in [1, 0.5] {
+            for look in [Look.cine, .honey, .sienna, .arctic, .dusk, .moss] {
+                var e = base
+                e.auto = auto; e.look = look; e.strength = 0.45
+                let graded = Renderer.render(small, e), after = Pixels(graded).light(in: whole)
+                // Black shadows, white skies and faded colours can't be won back.
+                let lost = max(0, after.crushed - before.crushed) + max(0, after.blown - before.blown)
+                let score = BestShot.appeal(of: graded) - 2 * lost - 0.4 * max(0, before.color - after.color)
+                if score > best.score { best = (e, score) }
+            }
         }
         return best.edits
     }
