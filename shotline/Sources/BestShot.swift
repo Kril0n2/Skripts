@@ -628,8 +628,10 @@ enum BestShot {
 
     /// No zoomed-in shot could hold all of it. Faces, people and pets always count as cut off instead.
     static func isTooBig(_ s: Subject, in area: CGRect, aspect: CGFloat) -> Bool {
-        let widest = min(area.width, area.height * aspect)
-        return s.name.isEmpty && (s.rect.width > widest * 0.95 || s.rect.height > widest / aspect * 0.95)
+        let widest = min(area.width, area.height * aspect), fill = max(s.rect.width / widest, s.rect.height / (widest / aspect))
+        // Something nearly as big that runs off the edge is already cut, so it can't be shown whole either.
+        let isCut = !area.insetBy(dx: area.width * 0.005, dy: area.height * 0.005).contains(s.rect)
+        return s.name.isEmpty && (fill > 0.95 || (fill > 0.9 && isCut))
     }
 
     /// How much of the crop `r` fills, 0...1.
