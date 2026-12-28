@@ -33,7 +33,7 @@ for path in CommandLine.arguments.dropFirst() {
     print("BESTSHOT  \(name) horizon \(String(describing: px.horizon()))")
     print("BESTSHOT  \(name) loners \(Pixels(image, longSide: 400).loners())")
     print("BESTSHOT  \(name) lines \(String(describing: px.leadingLines()))")
-    for r in shots { print("BESTSHOT  \(name) light \(px.light(in: r.crop))") }
+    for r in shots { print("BESTSHOT  \(name) light \(px.light(in: r.crop)) \(px.layout(in: r.crop)) symmetry \(px.symmetry(in: r.crop))") }
     for (i, r) in shots.enumerated() { print("BESTSHOT  \(name) caption \(i + 1): \(r.sees) | \(r.why) | \(r.tip) | \(r.move)") }
     let classify = VNClassifyImageRequest()
     try? VNImageRequestHandler(ciImage: image).perform([classify])

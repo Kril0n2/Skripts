@@ -234,6 +234,30 @@ final class ShotlineTests: XCTestCase {
         XCTAssertLessThan(Pixels(tree.composited(over: view)).symmetry(in: whole), 0.4)
     }
 
+    func testSpacePatternsAndDepthAreMeasured() {
+        let size = CGRect(x: 0, y: 0, width: 200, height: 150), whole = CGRect(x: 0, y: 0, width: 1, height: 1)
+        func layer(_ color: CIColor, _ r: CGRect, over back: CIImage) -> CIImage { CIImage(color: color).cropped(to: r).composited(over: back) }
+        let sky = CIImage(color: CIColor(red: 0.5, green: 0.7, blue: 0.9)).cropped(to: size)
+        XCTAssertGreaterThan(Pixels(layer(.white, CGRect(x: 90, y: 70, width: 16, height: 10), over: sky)).layout(in: whole).space, 0.9)
+        var columns = sky, land = layer(CIColor(red: 0.2, green: 0.35, blue: 0.2), CGRect(x: 0, y: 0, width: 200, height: 100), over: sky)
+        for x in stride(from: 0, to: 200, by: 26) { columns = layer(.black, CGRect(x: x, y: 0, width: 13, height: 150), over: columns) }
+        XCTAssertGreaterThan(Pixels(columns).layout(in: whole).pattern, 0.8)
+        XCTAssertEqual(Pixels(land).layout(in: whole).pattern, 0)
+        XCTAssertEqual(Pixels(land).layout(in: whole).depth, 0)   // nothing in front
+        land = layer(CIColor(red: 0.8, green: 0.6, blue: 0.3), CGRect(x: 0, y: 0, width: 200, height: 48), over: land)
+        for x in stride(from: 0, to: 200, by: 50) { land = layer(.black, CGRect(x: x, y: 0, width: 17, height: 40), over: land) }
+        XCTAssertGreaterThan(Pixels(land).layout(in: whole).depth, 0.8)
+    }
+
+    func testOddGroupsAreNoticed() {
+        let crop = CGRect(x: 0, y: 0, width: 400, height: 300)
+        func dogs(_ n: Int) -> [BestShot.Subject] { (0..<n).map { BestShot.Subject(rect: CGRect(x: 20 + 60 * $0, y: 100, width: 40, height: 40), weight: 0.4, name: "dog") } }
+        XCTAssertTrue(BestShot.isOddGroup(crop, in: dogs(3), lone: []))
+        XCTAssertFalse(BestShot.isOddGroup(crop, in: dogs(4), lone: []))
+        XCTAssertFalse(BestShot.isOddGroup(crop, in: dogs(1), lone: []))
+        XCTAssertTrue(BestShot.isOddGroup(crop, in: [], lone: dogs(3).map(\.rect)))
+    }
+
     func testTheEnhancedCopyIsAlwaysGraded() {
         XCTAssertNotEqual(Enhancer.best(for: gray, style: .original).look, .original)
         XCTAssertEqual(Enhancer.best(for: gray, style: .noir).look, .noir)
@@ -374,6 +398,9 @@ final class ShotlineTests: XCTestCase {
         XCTAssertEqual(move("Roof", big: true), "Step back to fit it all in")
         XCTAssertEqual(move("Lighthouse"), "Step back and frame it with a tree or arch")
         XCTAssertEqual(move("Lighthouse", frame: 0.9), "")
+        XCTAssertEqual(move("Skyscraper"), "Get low and shoot up to make it look grand")
+        XCTAssertEqual(move("Coffee", pitch: -60), "Hold the phone flat above it for a top-down shot")
+        XCTAssertEqual(move("Coffee", pitch: -88), "")
     }
 
     func testATinyFigureShowsScale() {

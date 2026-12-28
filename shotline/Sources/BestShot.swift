@@ -42,6 +42,7 @@ enum BestShot {
         }.map { Subject(rect: $0, weight: 0.35) }
         let everything = Array(distinct(scene.subjects + lone + pops + closeUps(of: image, havePeople: scene.subjects.contains { $0.name == "person" })).prefix(12))
         spotted(names(of: everything, in: image, size: size))
+        let loneRects = lone.map { scaled($0.rect, by: size) }
         let found = everything
             .map { Subject(rect: scaled($0.rect, by: size), weight: $0.weight, name: $0.name, color: $0.color) }
             .filter { area.intersection($0.rect).width > 0 }
@@ -68,7 +69,12 @@ enum BestShot {
                 let y = Double((horizon - small.minY) / small.height)
                 score += 0.15 * (nearness(min(abs(y - 0.36), abs(y - 0.64)), full: 0.05, none: 0.14) - nearness(min(y, 1 - y), full: 0.03, none: 0.12))
             }
-            if let lines, follows(lines.point, in: scaled(crop, by: unit)) { score += 0.2 * lines.strength }
+            if let lines, follows(lines.point, in: small) { score += 0.2 * lines.strength }
+            let layout = pixels.layout(in: small)
+            score += 0.12 * layout.pattern + 0.12 * layout.depth
+            // A small subject with nothing around it, which would otherwise only count as too small.
+            if let main { score += 0.25 * layout.space * openness(around: main.rect, in: crop) }
+            if isOddGroup(crop, in: found, lone: loneRects) { score += 0.08 }
             return score
         }
         // Compared with the whole view, so ratings only say which part of it to pick.
@@ -141,6 +147,12 @@ enum BestShot {
                 return cover(of: shot.crop, by: s.rect) > 0.3 && cover(of: s.rect, by: shot.crop) < 0.35
             }
             if rank > 0, isScrap { return nil }
+            // Nor is one that slices through the thing people would look at.
+            let slices = found.contains { s in
+                guard s.weight >= heaviest, !isTooBig(s, in: area, aspect: aspect) else { return false }
+                return isClipped(s.rect, by: shot.crop) && cover(of: shot.crop, by: s.rect) > 0.02
+            }
+            if rank > 0, slices { return nil }
             var main = whole.max { $0.weight < $1.weight }
             if let m = main, !m.color.isEmpty {
                 // Only mention a colour that is really the subject's, and big enough in the shot to notice.
@@ -163,11 +175,18 @@ enum BestShot {
                 let around = pixels.brightness(in: scaled(shot.crop, by: unit)), on = pixels.brightness(in: scaled($0.insetBy(dx: $0.width * 0.25, dy: $0.height * 0.25), by: unit))
                 return on < 80 && around > on + 55
             } ?? false
+            let small = scaled(shot.crop, by: unit), layout = pixels.layout(in: small)
+            var also: [String] = []
+            if isOddGroup(shot.crop, in: found, lone: loneRects) { also.append("odd number feels natural") }
+            if let inside, layout.space * openness(around: inside, in: shot.crop) > 0.5 { also.append("clean open space") }
+            if pixels.symmetry(in: small) > 0.6 { also.append("balanced and symmetrical") }
+            if layout.pattern > 0.5 { also.append("repeating pattern") }
+            if layout.depth > 0.7 { also.append("layers add depth") }
             let cannotFit = main == nil && big.contains { cover(of: shot.crop, by: $0.rect) > 0.4 }
             return Result(crop: scaled(shot.crop, by: unit), anchor: scaled(anchor, by: unit), score: shot.score,
                           sees: sees,
                           why: reasons(crop: shot.crop, subject: inside, faces: faces, clipped: clipped, closeUp: closeUp,
-                                       light: light, color: color, tiny: tiny, lines: hasLines),
+                                       light: light, color: color, tiny: tiny, lines: hasLines, also: also),
                           tip: faces == 0 && isCrowded(picture) ? "Wait for the crowd to thin out, then shoot." : color.isEmpty ? tip(for: Renderer.average(picture)) : "Let the \(color) stand out. Take the shot.",
                           move: move(sees: sees, main: tiny ? "" : main?.name ?? "", pitch: pitch, isBacklit: isBacklit, cannotFit: cannotFit,
                                      isFar: area.width / shot.crop.width > zoomRoom / 2.5, lines: hasLines, frame: light.frame))
@@ -188,6 +207,25 @@ enum BestShot {
         // Something that fills the frame can't be off to one side, and needn't be.
         let fill = Double(max(r.width / crop.width, r.height / crop.height))
         return max(lined, centered, 0.6 * nearness(1 - fill, full: 0.25, none: 0.45))
+    }
+
+    /// 0...1: how much room there is around a subject.
+    static func openness(around r: CGRect, in crop: CGRect) -> Double {
+        nearness(Double(max(r.width / crop.width, r.height / crop.height)), full: 0.35, none: 0.6)
+    }
+
+    /// Three or five people, pets or lone things look more natural together than two or four.
+    static func isOddGroup(_ crop: CGRect, in subjects: [Subject], lone: [CGRect]) -> Bool {
+        let whole = subjects.filter { crop.contains($0.rect) }
+        let living = headcount(whole) + whole.filter { !$0.name.isEmpty && $0.name != "person" }.count
+        return [3, 5].contains(living > 0 ? living : lone.filter { crop.contains($0) }.count)
+    }
+
+    /// A face and its body are the same person, so count whichever there are more of.
+    private static func headcount(_ whole: [Subject]) -> Int {
+        let people = whole.filter { $0.name == "person" }
+        let faces = people.filter { $0.weight >= faceWeight }.count
+        return max(faces, people.count - faces)
     }
 
     /// A small person, whole and clear of the sides.
@@ -218,6 +256,8 @@ enum BestShot {
         if isFar { return "Walk closer for more detail" }
         if ["water", "lake", "river", "puddle", "pond"].contains(last) { return "Crouch low to catch the reflection" }
         if lines, abs(pitch ?? 0) < 25 { return "Crouch low so the lines lead in" }
+        if let pitch, pitch < 15, ["tower", "skyscraper", "statue", "monument", "obelisk"].contains(last) { return "Get low and shoot up to make it look grand" }
+        if let pitch, pitch < -40, pitch > -80 { return "Hold the phone flat above it for a top-down shot" }
         if frame < 0.2, ["mountain", "lighthouse", "bridge", "skyscraper", "castle", "waterfall", "tower", "cityscape", "island", "monument"].contains(last) {
             return "Step back and frame it with a tree or arch"
         }
@@ -233,12 +273,13 @@ enum BestShot {
 
     /// The two most telling things measured about the framing, in plain words.
     static func reasons(crop: CGRect, subject: CGRect?, faces: Int, clipped: Bool, closeUp: Bool = false,
-                        light: Pixels.Light? = nil, color: String = "", tiny: Bool = false, lines: Bool = false) -> String {
+                        light: Pixels.Light? = nil, color: String = "", tiny: Bool = false, lines: Bool = false, also: [String] = []) -> String {
         var out: [String] = []
         if faces > 1 { out.append("everyone's in frame") }
         if !color.isEmpty { out.append("the \(color) pops") }
         if tiny { out.append("tiny figure shows the scale") }
         if lines { out.append("lines lead you in") }
+        out += also
         if let light {
             if light.frame > 0.6 { out.append("dark edges frame it") }
             if light.glow > 0.5 { out.append("warm glow") }
@@ -282,10 +323,7 @@ enum BestShot {
 
     /// Names the people and pets that were actually detected: "Person & dog". Nil when there are none.
     static func title(_ whole: [Subject]) -> String? {
-        // A face and its body are the same person, so count whichever there are more of.
-        let people = whole.filter { $0.name == "person" }
-        let faces = people.filter { $0.weight >= faceWeight }.count
-        let count = max(faces, people.count - faces)
+        let count = headcount(whole)
         var parts: [String] = []
         if count > 0 { parts.append(count == 1 ? "person" : "\(count) people") }
         for pet in ["dog", "cat"] {

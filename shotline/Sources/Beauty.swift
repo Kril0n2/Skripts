@@ -137,6 +137,66 @@ struct Pixels {
         return min(max((0.85 - apart / 128 / within.deviation) / 0.45, 0), 1)
     }
 
+    struct Layout {
+        var space = 0.0     // 0...1: how much of it is plain, like clear sky or a blank wall
+        var pattern = 0.0   // 0...1: something repeats across it, like windows or columns
+        var depth = 0.0     // 0...1: a detailed foreground, then a middle, then a background, each unlike the next
+    }
+
+    /// Measures a normalized, top-left rect.
+    func layout(in r: CGRect) -> Layout {
+        var out = Layout()
+        let across = 48, down = 32
+        guard r.width * CGFloat(width) >= 16, r.height * CGFloat(height) >= 16 else { return out }
+        var grid = [Double](repeating: 0, count: across * down)
+        var bands = [SIMD3<Double>](repeating: .zero, count: 3), foreground = Spread()
+        for v in 0..<down {
+            let y = min(max(Int((r.minY + r.height * (CGFloat(v) + 0.5) / CGFloat(down)) * CGFloat(height)), 0), height - 1)
+            for u in 0..<across {
+                let x = min(max(Int((r.minX + r.width * (CGFloat(u) + 0.5) / CGFloat(across)) * CGFloat(width)), 0), width - 1)
+                grid[v * across + u] = luma(x, y)
+                let i = (y * width + x) * 4
+                // Rows 0-9 are the background, 11-20 the middle, 22-31 the foreground.
+                if v % 11 != 10 { bands[v / 11] += SIMD3(Double(rgba[i]), Double(rgba[i + 1]), Double(rgba[i + 2])) / Double(10 * across) }
+                if v > 21 { foreground.add(luma(x, y)) }
+            }
+        }
+        func ramp(_ v: Double, from low: Double, to high: Double) -> Double { min(max((v - low) / (high - low), 0), 1) }
+
+        var plain = 0.0
+        for v in 0..<8 {
+            for u in 0..<12 {
+                var cell = Spread()
+                for b in 0..<4 { for a in 0..<4 { cell.add(grid[(v * 4 + b) * across + u * 4 + a]) } }
+                if cell.deviation < 9 { plain += 1 }
+            }
+        }
+        out.space = ramp(plain / 96, from: 0.45, to: 0.7)
+
+        // How alike the picture is to itself moved sideways. A pattern matches again after not matching.
+        var varies = 0.0
+        for v in 0..<down {
+            let row = v * across
+            let mean = grid[row..<(row + across)].reduce(0, +) / Double(across)
+            for u in 0..<across { grid[row + u] -= mean; varies += grid[row + u] * grid[row + u] }
+        }
+        varies /= Double(across * down)
+        if varies > 150 {
+            var lowest = 1.0
+            for shift in 1...16 {
+                var match = 0.0
+                for v in 0..<down { for u in 0..<(across - shift) { match += grid[v * across + u] * grid[v * across + u + shift] } }
+                match /= Double(down * (across - shift)) * varies
+                lowest = min(lowest, match)
+                if shift > 2 { out.pattern = max(out.pattern, ramp(match - max(lowest, -0.3), from: 0.1, to: 0.35) * ramp(match, from: 0.05, to: 0.2)) }
+            }
+        }
+
+        func apart(_ a: SIMD3<Double>, _ b: SIMD3<Double>) -> Double { let d = a - b; return (d * d).sum().squareRoot() }
+        out.depth = ramp(min(apart(bands[0], bands[1]), apart(bands[1], bands[2])), from: 25, to: 60) * ramp(foreground.deviation, from: 8, to: 20)
+        return out
+    }
+
     /// How far down the picture a level skyline or shore runs, 0...1, when there is a clear one.
     func horizon() -> CGFloat? {
         let band = max(height / 25, 2)
@@ -279,7 +339,7 @@ struct Pixels {
                               width: CGFloat(x1 - x0) / CGFloat(w), height: CGFloat(y1 - y0) / CGFloat(h))
             found.append((rect, clarity))
         }
-        return found.sorted { $0.clarity > $1.clarity }.prefix(4).map(\.rect)
+        return found.sorted { $0.clarity > $1.clarity }.prefix(5).map(\.rect)
     }
 
     /// The colour most of a normalized, top-left rect really is, or nil when no strong one covers much of it.
