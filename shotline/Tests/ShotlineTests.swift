@@ -249,6 +249,14 @@ final class ShotlineTests: XCTestCase {
         XCTAssertGreaterThan(Pixels(land).layout(in: whole).depth, 0.8)
     }
 
+    func testNatureMood() {
+        XCTAssertGreaterThan(Pixels.mood(dark: 0.25, contrast: 0.23, chroma: 0.12), Pixels.mood(dark: 0, contrast: 0.15, chroma: 0.3))
+        XCTAssertEqual(Pixels.mood(dark: 0.8, contrast: 0.2, chroma: 0.1), 0)   // just black
+        XCTAssertTrue(BestShot.isNature(["water_body": 0.9, "land": 0.8]))
+        XCTAssertFalse(BestShot.isNature(["land": 0.9, "people": 0.8]))
+        XCTAssertFalse(BestShot.isNature(["water_body": 0.9, "structure": 0.9]))
+    }
+
     func testBoldSlicesNeedLinesAndColor() throws {
         var layout = Pixels.Layout()
         layout.diagonal = 0.49; layout.harmony = 0.99; layout.oneSided = 0.5

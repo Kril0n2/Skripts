@@ -55,14 +55,18 @@ enum BestShot {
         let unit = CGSize(width: 1 / size.width, height: 1 / size.height)
         let minWidth = area.width / max(zoomRoom, 1.2)
 
-        let big = found.map { $0.rect.intersection(area) }.filter { $0.width * $0.height > 0.2 * area.width * area.height }
-            .max { $0.width * $0.height < $1.width * $1.height }
+        func extent(_ r: CGRect) -> CGFloat { r.width * r.height }
+        let inView: [CGRect] = found.map { $0.rect.intersection(area) }
+        let big: CGRect? = inView.filter { extent($0) > 0.2 * extent(area) }.max { extent($0) < extent($1) }
 
+        let seen = labels(of: image), isWild = isNature(seen)
         /// Every rule of composition, measured. What each is worth is in `weights`.
         func measures(_ crop: CGRect) -> [String: Double] {
-            let small = scaled(crop, by: unit), layout = pixels.layout(in: small), symmetry = pixels.symmetry(in: small)
-            var m = ["framed": composition(crop, subjects: found, area: area), "light": pixels.light(in: small).score,
+            let small = scaled(crop, by: unit), layout = pixels.layout(in: small), symmetry = pixels.symmetry(in: small), light = pixels.light(in: small)
+            var m = ["framed": composition(crop, subjects: found, area: area), "light": light.score,
                      "pattern": layout.pattern, "depth": layout.depth, "harmony": layout.harmony, "diagonal": layout.diagonal, "sides": layout.messySides]
+            // The user likes landscapes moody, so strong colour earns nothing there.
+            if isWild { m["mood"] = light.mood; m["light"] = light.score - 0.3 * light.color }
             // Where the eye goes: an empty patch of sky scores low here, however pretty.
             m["drawn"] = scene.attention.share(in: small)
             m["share"] = Double(crop.width * crop.height / (area.width * area.height))
@@ -113,7 +117,7 @@ enum BestShot {
         var wide = different(ranked.filter { !isDetail($0.crop) }, overlap: 0.8, limit: tries * 2 / 3)[...]
         var tight = different(ranked.filter { isDetail($0.crop) }, overlap: 0.5, limit: tries / 3)[...]
         // Buildings and bridges: a bold slice of lines and colour can beat the whole thing, so try those as the details instead.
-        let slicesWell = !found.contains { !$0.name.isEmpty && $0.weight >= 0.3 } && isStructure(image, with: named.map { $0.name.lowercased() })
+        let slicesWell = !found.contains { !$0.name.isEmpty && $0.weight >= 0.3 } && isStructure(seen, with: named.map { $0.name.lowercased() })
         func isSlice(_ crop: CGRect) -> Bool { crop.width > area.width * 0.3 && crop.width < area.width * 0.5 }
         func boldness(_ crop: CGRect, looks: Double) -> Double? {
             let small = scaled(crop, by: unit)
@@ -254,7 +258,7 @@ enum BestShot {
     /// What each measure is worth. Fitted to hand-marked framings of 81 public photos.
     static let weights: [String: Double] = [
         "framed": 0.81, "drawn": 0.55, "share": -0.23, "light": 1.1, "placed": 0.33, "horizon": 0.13, "symmetry": 0.12, "balance": 0.08,
-        "lines": 0.2, "tiny": 0.21, "space": 0.19, "pattern": 0.12, "depth": 0.1, "odd": 0.09, "standsOut": 0.1, "harmony": 0.07,
+        "lines": 0.2, "tiny": 0.21, "space": 0.19, "pattern": 0.12, "depth": 0.1, "odd": 0.09, "standsOut": 0.1, "harmony": 0.07, "mood": 0.25,
         "diagonal": 0.06, "sides": -0.08, "gaze": 0.15, "headroom": 0.12, "eyes": 0.1, "joints": -0.2, "throughHead": -0.1, "keepsBig": 0.31,
     ]
 
@@ -262,18 +266,31 @@ enum BestShot {
     /// opposite colours, and depth or a really good look. Nil when the whole view is better. From the user's own favourites.
     static func bold(_ layout: Pixels.Layout, light: Double, looks: Double) -> Double? {
         guard layout.diagonal > 0.3, layout.harmony > 0.5, looks > 0.3, layout.oneSided > 0.32, layout.space < 0.6, layout.depth > 0.7 || looks > 0.7 else { return nil }
-        return 1.35 * looks + 1.1 * light + 0.6 * layout.diagonal + 0.3 * layout.harmony + 0.6 * layout.depth + 0.4 * min(layout.oneSided, 0.5)
+        let lines: Double = 0.6 * layout.diagonal + 0.3 * layout.harmony
+        let view: Double = 0.6 * layout.depth + 0.4 * min(layout.oneSided, 0.5)
+        return 1.35 * looks + 1.1 * light + lines + view
+    }
+
+    /// What Vision sees in the whole scene, and how sure it is.
+    private static func labels(of image: CIImage) -> [String: Float] {
+        let request = VNClassifyImageRequest()
+        try? VNImageRequestHandler(ciImage: Renderer.thumbnail(image, longSide: 1024)).perform([request])
+        return Dictionary((request.results ?? []).map { ($0.identifier, $0.confidence) }) { a, _ in a }
     }
 
     /// The scene is of a building or bridge, not a far-off lighthouse, or a street with a car in front.
-    private static func isStructure(_ image: CIImage, with things: [String]) -> Bool {
-        let request = VNClassifyImageRequest()
-        try? VNImageRequestHandler(ciImage: Renderer.thumbnail(image, longSide: 1024)).perform([request])
-        let seen = Dictionary((request.results ?? []).map { ($0.identifier, $0.confidence) }) { a, _ in a }
+    static func isStructure(_ seen: [String: Float], with things: [String] = []) -> Bool {
         func has(_ names: [String]) -> Bool { names.contains { seen[$0, default: 0] > 0.4 } }
         let kinds = ["building", "bridge", "cityscape", "skyscraper", "arch", "dome", "smokestack", "roof", "domicile", "apartment", "castle", "tower", "house", "barn"]
         return (has(kinds) || things.contains(where: kinds.contains))
             && !has(["lighthouse", "people", "animal", "food", "vehicle"])
+    }
+
+    /// Land, water or woods, with nothing man-made or alive as the point of it.
+    static func isNature(_ seen: [String: Float]) -> Bool {
+        func has(_ names: [String]) -> Bool { names.contains { seen[$0, default: 0] > 0.4 } }
+        return has(["land", "water_body", "mountain", "hill", "forest", "foliage", "waterfall", "rocks", "cliff", "canyon", "desert", "beach", "cave"])
+            && !has(["structure", "people", "animal", "food", "vehicle", "sport"])
     }
 
     struct People {

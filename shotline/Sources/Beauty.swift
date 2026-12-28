@@ -17,6 +17,7 @@ struct Pixels {
     }
 
     struct Light {
+        var mood = 0.0          // 0...1: deep shadows, strong contrast and quiet colour
         var blown = 0.0, crushed = 0.0     // share of pixels with no detail left
         var contrast = 0.0, color = 0.0    // 0...1
         var messyEdge = 0.0                // 0...1: things sliced through by the top or bottom edge
@@ -34,11 +35,19 @@ struct Pixels {
     }
 
     /// Measures a normalized, top-left rect.
+    /// Fitted to the 28 nature photos the user marked out of 155. Mostly black is not a mood.
+    static func mood(dark: Double, contrast: Double, chroma: Double) -> Double {
+        func ramp(_ v: Double, _ low: Double, _ high: Double) -> Double { min(max((v - low) / (high - low), 0), 1) }
+        guard dark < 0.6 else { return 0 }
+        let shadows = ramp(dark, 0.03, 0.3), punch = ramp(contrast, 0.12, 0.26), quiet = 1 - ramp(chroma, 0.08, 0.28)
+        return (shadows + punch + quiet) / 3
+    }
+
     func light(in r: CGRect) -> Light {
         let x0 = min(max(Int(r.minX * CGFloat(width)), 0), width - 1), x1 = min(max(Int(r.maxX * CGFloat(width)), x0 + 1), width)
         let y0 = min(max(Int(r.minY * CGFloat(height)), 0), height - 1), y1 = min(max(Int(r.maxY * CGFloat(height)), y0 + 1), height)
         var luma = Spread(), redGreen = Spread(), yellowBlue = Spread(), top = Spread(), bottom = Spread()
-        var blown = 0.0, crushed = 0.0
+        var blown = 0.0, crushed = 0.0, dark = 0.0, chroma = 0.0
         var left = Spread(), right = Spread(), middle = Spread(), warm = Spread(), rest = Spread()
         let w = x1 - x0, h = y1 - y0, side = max(w * 14 / 100, 1)
         let core = (x: (x0 + w * 3 / 10)...(x0 + w * 7 / 10), y: (y0 + h / 5)...(y0 + h * 3 / 4))
@@ -52,6 +61,8 @@ struct Pixels {
                 yellowBlue.add((r + g) / 2 - b)
                 if l > 250 { blown += 1 }
                 if l < 10 { crushed += 1 }
+                if l < 51 { dark += 1 }
+                chroma += max(r, g, b) - min(r, g, b)
                 if x < x0 + side { left.add(l) }
                 if x >= x1 - side { right.add(l) }
                 if core.x.contains(x), core.y.contains(y) { middle.add(l) }
@@ -67,6 +78,7 @@ struct Pixels {
         out.crushed = crushed / luma.count
         out.contrast = min(luma.deviation / 65, 1)
         out.color = min(vivid / 75, 1)
+        out.mood = Pixels.mood(dark: dark / luma.count, contrast: luma.deviation / 255, chroma: chroma / luma.count / 255)
         out.messyEdge = 0.7 * min(top.deviation / 60, 1) + 0.3 * min(bottom.deviation / 60, 1)
         func ramp(_ v: Double, from low: Double, to high: Double) -> Double { min(max((v - low) / (high - low), 0), 1) }
         /// How much darker than the middle one side is.
