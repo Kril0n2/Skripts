@@ -30,6 +30,7 @@ for path in CommandLine.arguments.dropFirst() {
     if let a = Renderer.encode(soft, Edits()), let b = Renderer.encode(image, Edits()) { print("BESTSHOT  \(name) sharpest of blurred, real, blurred: \(BestFrame.pick([a, b, a]))") }
     let px = Pixels(image)
     print("BESTSHOT  \(name) pops \(px.pops())")
+    print("BESTSHOT  \(name) horizon \(String(describing: px.horizon()))")
     print("BESTSHOT  \(name) loners \(Pixels(image, longSide: 400).loners())")
     print("BESTSHOT  \(name) lines \(String(describing: px.leadingLines()))")
     for r in shots { print("BESTSHOT  \(name) light \(px.light(in: r.crop))") }

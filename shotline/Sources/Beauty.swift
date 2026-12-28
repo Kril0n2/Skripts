@@ -119,6 +119,51 @@ struct Pixels {
         return strength > 0 ? (best.point, strength) : nil
     }
 
+    /// 0...1: how alike the left and right halves of a normalized, top-left rect are.
+    func symmetry(in r: CGRect) -> Double {
+        var within = Spread(), apart = 0.0
+        for v in 0..<16 {
+            let y = min(max(Int((r.minY + r.height * (CGFloat(v) + 0.5) / 16) * CGFloat(height)), 0), height - 1)
+            var line: [Double] = []
+            for u in 0..<16 { line.append(luma(min(max(Int((r.minX + r.width * (CGFloat(u) + 0.5) / 16) * CGFloat(width)), 0), width - 1), y)) }
+            // Sky over ground is alike on both sides without being symmetrical, so compare within each row.
+            let mean = line.reduce(0, +) / 16
+            for u in 0..<16 { within.add(line[u] - mean) }
+            for u in 0..<8 { apart += abs(line[u] - line[15 - u]) }
+        }
+        // Nor is an empty wall.
+        guard within.deviation > 12 else { return 0 }
+        // Unrelated halves differ by about 1.1 deviations.
+        return min(max((0.85 - apart / 128 / within.deviation) / 0.45, 0), 1)
+    }
+
+    /// How far down the picture a level skyline or shore runs, 0...1, when there is a clear one.
+    func horizon() -> CGFloat? {
+        let band = max(height / 25, 2)
+        guard width > 20, height > 6 * band else { return nil }
+        let columns = 12
+        var best = (y: 0, step: 0.0)
+        for y in (2 * band)..<(height - 2 * band) {
+            var steps: [Double] = []
+            for c in 0..<columns {
+                let x = (2 * c + 1) * width / (2 * columns)
+                var above = 0.0, below = 0.0
+                for d in 1...band { above += luma(x, y - d); below += luma(x, y + d) }
+                steps.append((above - below) / Double(band))
+            }
+            // Nearly every column has to change the same way.
+            steps.sort()
+            let step = max(steps[2], -steps[columns - 3])
+            if step > best.step { best = (y, step) }
+        }
+        return best.step > 18 ? CGFloat(best.y) / CGFloat(height) : nil
+    }
+
+    private func luma(_ x: Int, _ y: Int) -> Double {
+        let i = (y * width + x) * 4
+        return 0.3 * Double(rgba[i]) + 0.59 * Double(rgba[i + 1]) + 0.11 * Double(rgba[i + 2])
+    }
+
     /// Average brightness of a normalized, top-left rect, 0...255.
     func brightness(in r: CGRect) -> Double {
         var all = Spread()

@@ -45,7 +45,7 @@ enum BestShot {
         let found = everything
             .map { Subject(rect: scaled($0.rect, by: size), weight: $0.weight, name: $0.name, color: $0.color) }
             .filter { area.intersection($0.rect).width > 0 }
-        let lines = pixels.leadingLines()
+        let lines = pixels.leadingLines(), horizon = pixels.horizon()
         // The most beautiful picture wins, whether or not there's anyone in it.
         let framing = 0.6, beauty = 1.2
         let unit = CGSize(width: 1 / size.width, height: 1 / size.height)
@@ -59,6 +59,15 @@ enum BestShot {
             var score = framing * framed + 0.45 * (drawn - 0.5 * share) + pixels.light(in: scaled(crop, by: unit)).score
             // Someone tiny in a big scene shows how big it is.
             if hasTinyFigure(crop, in: found) { score += 0.2 }
+            let small = scaled(crop, by: unit)
+            let main = found.filter { crop.contains($0.rect) && !isTooBig($0, in: area, aspect: aspect) }.max { $0.weight < $1.weight }
+            if let main { score += 0.25 * placement(of: main.rect, in: crop, symmetry: pixels.symmetry(in: small)) }
+            else { score += 0.12 * pixels.symmetry(in: small) }
+            // A skyline or shore belongs on a third, not across the middle or along the edge.
+            if let horizon, small.minY < horizon, small.maxY > horizon {
+                let y = Double((horizon - small.minY) / small.height)
+                score += 0.15 * (nearness(min(abs(y - 0.36), abs(y - 0.64)), full: 0.05, none: 0.14) - nearness(min(y, 1 - y), full: 0.03, none: 0.12))
+            }
             if let lines, follows(lines.point, in: scaled(crop, by: unit)) { score += 0.2 * lines.strength }
             return score
         }
@@ -77,7 +86,7 @@ enum BestShot {
             .map { Scored(crop: $0, score: rules($0)) }.sorted { $0.score > $1.score }
         var pool: [Scored] = []
         progress("Comparing shots…")
-        // The rules like wide views, so every third one is a distant detail: a castle's towers, the top of a building.
+        // Every third one tried is a distant detail, like a castle's towers. It only wins by looking best.
         func isDetail(_ crop: CGRect) -> Bool { crop.width < area.width * detail }
         var wide = different(ranked.filter { !isDetail($0.crop) }, overlap: 0.8, limit: 60)[...]
         var tight = different(ranked.filter { isDetail($0.crop) }, overlap: 0.5, limit: 30)[...]
@@ -98,10 +107,6 @@ enum BestShot {
             return stars.insert(s).inserted
         }
         var finalists = different(varied, overlap: 0.35, limit: 3)
-        if !finalists.contains(where: { isDetail($0.crop) }), let best = varied.first(where: { isDetail($0.crop) }) {
-            if finalists.count == 3 { finalists.removeLast() }
-            finalists.append(best)
-        }
         for step in [0.12, 0.06, 0.03] as [CGFloat] {
             for i in finalists.indices {
                 let from = finalists[i].crop
@@ -167,6 +172,22 @@ enum BestShot {
                           move: move(sees: sees, main: tiny ? "" : main?.name ?? "", pitch: pitch, isBacklit: isBacklit, cannotFit: cannotFit,
                                      isFar: area.width / shot.crop.width > zoomRoom / 2.5, lines: hasLines, frame: light.frame))
         }
+    }
+
+    /// 1 up to `full`, falling to 0 at `none`.
+    private static func nearness(_ distance: Double, full: Double, none: Double) -> Double { min(max((none - distance) / (none - full), 0), 1) }
+
+    /// 0...1: how well a subject sits: on the thirds or golden-ratio lines, best where two cross, or dead centre in a symmetrical picture.
+    static func placement(of r: CGRect, in crop: CGRect, symmetry: Double) -> Double {
+        let x = Double((r.midX - crop.minX) / crop.width), y = Double((r.midY - crop.minY) / crop.height)
+        // The thirds (0.333) and golden ratio (0.382) lines are so close that one band covers both.
+        func onLine(_ v: Double) -> Double { nearness(min(abs(v - 0.36), abs(v - 0.64)), full: 0.035, none: 0.12) }
+        let across = onLine(x), down = onLine(y)
+        let lined = max(0.7 * max(across, 0.7 * down), across * down)
+        let centered = symmetry * nearness(abs(x - 0.5), full: 0.03, none: 0.1)
+        // Something that fills the frame can't be off to one side, and needn't be.
+        let fill = Double(max(r.width / crop.width, r.height / crop.height))
+        return max(lined, centered, 0.6 * nearness(1 - fill, full: 0.25, none: 0.45))
     }
 
     /// A small person, whole and clear of the sides.
@@ -386,7 +407,7 @@ enum BestShot {
         for s in subjects + groups {
             for fill in [0.55, 0.75, 0.35] as [CGFloat] {
                 let w = max(s.width, s.height * aspect) / fill, h = w / aspect
-                for (x, y) in [(0.5, 0.5), (1 / 3, 0.5), (2 / 3, 0.5), (0.5, 0.6), (1 / 3, 0.6), (2 / 3, 0.6)] as [(CGFloat, CGFloat)] {
+                for (x, y) in [(0.5, 0.5), (1 / 3, 0.5), (2 / 3, 0.5), (0.5, 0.6), (1 / 3, 0.6), (2 / 3, 0.6), (0.36, 0.36), (0.64, 0.36)] as [(CGFloat, CGFloat)] {
                     add(width: w, center: CGPoint(x: s.midX + (0.5 - x) * w, y: s.midY + (0.5 - y) * h))
                 }
             }
@@ -650,7 +671,7 @@ enum BestShot {
 
 /// Chooses the edits for the enhanced copy.
 enum Enhancer {
-    /// Apple's auto-enhance, light finishing, and a gentle colour look only when it scores higher.
+    /// Apple's auto-enhance, light finishing, and whichever gentle colour grade scores highest. The original is saved untouched.
     static func best(for image: CIImage, style: Look) -> Edits {
         var base = Edits()
         base.auto = 1
@@ -659,7 +680,7 @@ enum Enhancer {
         if style != .original { base.look = style; return base }
 
         let small = Renderer.thumbnail(image, longSide: 512)
-        var best = (edits: base, score: BestShot.appeal(of: Renderer.render(small, base)) + 0.02)
+        var best = (edits: base, score: -Double.infinity)
         for look in [Look.cine, .honey, .sienna, .arctic, .dusk, .moss] {
             var e = base
             e.look = look; e.strength = 0.45

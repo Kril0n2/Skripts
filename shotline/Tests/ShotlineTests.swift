@@ -209,6 +209,36 @@ final class ShotlineTests: XCTestCase {
         XCTAssertTrue(Pixels(buoy).pops().isEmpty)   // orange everywhere doesn't stand out
     }
 
+    func testPlacementFollowsThirdsAndSymmetry() {
+        let crop = CGRect(x: 0, y: 0, width: 300, height: 400)
+        func at(_ x: CGFloat, _ y: CGFloat, _ symmetry: Double = 0) -> Double {
+            BestShot.placement(of: CGRect(x: 300 * x - 30, y: 400 * y - 40, width: 60, height: 80), in: crop, symmetry: symmetry)
+        }
+        XCTAssertEqual(at(1 / 3, 1 / 3), 1, accuracy: 0.01)
+        XCTAssertEqual(at(0.618, 0.382), 1, accuracy: 0.01)
+        XCTAssertGreaterThan(at(1 / 3, 0.5), at(0.5, 0.5))
+        XCTAssertEqual(at(0.5, 0.5, 1), 1, accuracy: 0.01)
+        XCTAssertLessThan(at(0.12, 0.1, 1), 0.1)
+    }
+
+    func testSymmetryAndHorizon() throws {
+        let sky = CIImage(color: CIColor(red: 0.6, green: 0.7, blue: 0.9)).cropped(to: CGRect(x: 0, y: 0, width: 200, height: 200))
+        let sea = CIImage(color: CIColor(red: 0.1, green: 0.2, blue: 0.3)).cropped(to: CGRect(x: 0, y: 0, width: 200, height: 70))
+        let view = sea.composited(over: sky), whole = CGRect(x: 0, y: 0, width: 1, height: 1)
+        XCTAssertEqual(try XCTUnwrap(Pixels(view).horizon()), 0.65, accuracy: 0.03)
+        XCTAssertNil(Pixels(sky).horizon())
+        let tree = CIImage(color: .black).cropped(to: CGRect(x: 10, y: 0, width: 60, height: 200))
+        let tower = CIImage(color: .black).cropped(to: CGRect(x: 70, y: 0, width: 60, height: 160))
+        XCTAssertEqual(Pixels(view).symmetry(in: whole), 0)   // nothing there to be symmetrical
+        XCTAssertGreaterThan(Pixels(tower.composited(over: view)).symmetry(in: whole), 0.9)
+        XCTAssertLessThan(Pixels(tree.composited(over: view)).symmetry(in: whole), 0.4)
+    }
+
+    func testTheEnhancedCopyIsAlwaysGraded() {
+        XCTAssertNotEqual(Enhancer.best(for: gray, style: .original).look, .original)
+        XCTAssertEqual(Enhancer.best(for: gray, style: .noir).look, .noir)
+    }
+
     func testATinyPlaneInThePlainSkyIsFound() throws {
         let sky = CIImage(color: CIColor(red: 0.3, green: 0.5, blue: 0.7)).cropped(to: CGRect(x: 0, y: 0, width: 600, height: 800))
         let plane = CIImage(color: .white).cropped(to: CGRect(x: 300, y: 400, width: 18, height: 10))
