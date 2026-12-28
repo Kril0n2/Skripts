@@ -6,6 +6,8 @@ enum BestShot {
     struct Subject { var rect: CGRect; var weight: Double; var name = "", color = "" }
     /// Faces are never background: cutting one always costs, and more of them is a better group shot.
     static let faceWeight = 0.45
+    /// Narrower than this share of the view is a distant detail.
+    private static let detail: CGFloat = 0.3
 
     /// Something the scan recognised, for showing on screen. Normalized, top-left.
     struct Spotted { var rect: CGRect; var name: String }
@@ -32,7 +34,13 @@ enum BestShot {
         let scene = look(at: image)
         let pixels = Pixels(image)
         let pops = pixels.pops().map { Subject(rect: $0.rect, weight: 0.3, color: $0.color) }
-        let everything = Array(distinct(scene.subjects + pops + closeUps(of: image, havePeople: scene.subjects.contains { $0.name == "person" })).prefix(12))
+        // A plane in the sky or a boat at sea, if it's clearly something.
+        let lone = Pixels(image, longSide: 400).loners().filter { r in
+            let side = max(r.width * size.width, r.height * size.height) * 1.8
+            let near = CGRect(x: r.midX * size.width - side / 2, y: r.midY * size.height - side / 2, width: side, height: side)
+            return thing(in: cut(near.intersection(CGRect(origin: .zero, size: size)), from: image)) != nil
+        }.map { Subject(rect: $0, weight: 0.35) }
+        let everything = Array(distinct(scene.subjects + lone + pops + closeUps(of: image, havePeople: scene.subjects.contains { $0.name == "person" })).prefix(12))
         spotted(names(of: everything, in: image, size: size))
         let found = everything
             .map { Subject(rect: scaled($0.rect, by: size), weight: $0.weight, name: $0.name, color: $0.color) }
@@ -69,7 +77,11 @@ enum BestShot {
             .map { Scored(crop: $0, score: rules($0)) }.sorted { $0.score > $1.score }
         var pool: [Scored] = []
         progress("Comparing shots…")
-        for c in different(ranked, overlap: 0.8, limit: 90) {
+        // The rules like wide views, so every third one is a distant detail: a castle's towers, the top of a building.
+        func isDetail(_ crop: CGRect) -> Bool { crop.width < area.width * detail }
+        var wide = different(ranked.filter { !isDetail($0.crop) }, overlap: 0.8, limit: 60)[...]
+        var tight = different(ranked.filter { isDetail($0.crop) }, overlap: 0.5, limit: 30)[...]
+        while let c = (pool.count % 3 == 2 ? tight.popFirst() ?? wide.popFirst() : wide.popFirst() ?? tight.popFirst()) {
             if !pool.isEmpty, !timeLeft(0.6) { break }
             pool.append(judged(c.crop, c.score))
         }
@@ -86,6 +98,10 @@ enum BestShot {
             return stars.insert(s).inserted
         }
         var finalists = different(varied, overlap: 0.35, limit: 3)
+        if !finalists.contains(where: { isDetail($0.crop) }), let best = varied.first(where: { isDetail($0.crop) }) {
+            if finalists.count == 3 { finalists.removeLast() }
+            finalists.append(best)
+        }
         for step in [0.12, 0.06, 0.03] as [CGFloat] {
             for i in finalists.indices {
                 let from = finalists[i].crop
@@ -176,8 +192,9 @@ enum BestShot {
         }
         if !main.isEmpty { return isFar ? "Walk closer for more detail" : "" }
         if cannotFit { return "Step back to fit it all in" }
-        if isFar { return "Walk closer for more detail" }
         let last = sees.split(separator: " ").last.map { $0.lowercased() } ?? ""
+        if ["airplane", "aircraft", "airliner", "helicopter", "bird", "kite", "moon", "balloon"].contains(last) { return "" }
+        if isFar { return "Walk closer for more detail" }
         if ["water", "lake", "river", "puddle", "pond"].contains(last) { return "Crouch low to catch the reflection" }
         if lines, abs(pitch ?? 0) < 25 { return "Crouch low so the lines lead in" }
         if frame < 0.2, ["mountain", "lighthouse", "bridge", "skyscraper", "castle", "waterfall", "tower", "cityscape", "island", "monument"].contains(last) {
@@ -379,6 +396,14 @@ enum BestShot {
         for scale in scales {
             for y in spots {
                 for x in spots {
+                    add(width: widest * scale, center: CGPoint(x: area.minX + area.width * x, y: area.minY + area.height * y))
+                }
+            }
+        }
+        // Far-off details that only a long zoom shows.
+        for scale in [0.2, 0.13] as [CGFloat] {
+            for y in stride(from: 0.1, through: 0.9, by: 0.1) as StrideThrough<CGFloat> {
+                for x in stride(from: 0.1, through: 0.9, by: 0.1) as StrideThrough<CGFloat> {
                     add(width: widest * scale, center: CGPoint(x: area.minX + area.width * x, y: area.minY + area.height * y))
                 }
             }

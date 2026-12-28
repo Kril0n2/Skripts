@@ -6,8 +6,8 @@ struct Pixels {
     private let rgba: [UInt8]
     private var isDark = 1.0   // 0...1: orange paint in daylight is not a glowing light
 
-    init(_ image: CIImage) {
-        let small = Renderer.thumbnail(image, longSide: 200)
+    init(_ image: CIImage, longSide: CGFloat = 200) {
+        let small = Renderer.thumbnail(image, longSide: longSide)
         width = max(Int(small.extent.width), 1); height = max(Int(small.extent.height), 1)
         var px = [UInt8](repeating: 0, count: width * height * 4)
         Renderer.context.render(small, toBitmap: &px, rowBytes: width * 4, bounds: CGRect(x: 0, y: 0, width: width, height: height),
@@ -168,6 +168,53 @@ struct Pixels {
             found.append((Pop(color: name, rect: rect), size))
         }
         return found.sorted { $0.size > $1.size }.prefix(3).map(\.pop)
+    }
+
+    /// Small sharp things on plain surroundings, like a plane in the sky or a boat at sea. Normalized, top-left, clearest first.
+    /// Also finds glints and wisps of cloud, so check what they are.
+    func loners() -> [CGRect] {
+        let w = width, h = height, long = max(w, h), reach = long / 16
+        let light = (0..<w * h).map { 0.3 * Double(rgba[$0 * 4]) + 0.59 * Double(rgba[$0 * 4 + 1]) + 0.11 * Double(rgba[$0 * 4 + 2]) }
+        // Running totals, to average any block at once.
+        var total = [Double](repeating: 0, count: (w + 1) * (h + 1))
+        for y in 0..<h { for x in 0..<w {
+            total[(y + 1) * (w + 1) + x + 1] = light[y * w + x] + total[y * (w + 1) + x + 1] + total[(y + 1) * (w + 1) + x] - total[y * (w + 1) + x]
+        } }
+        var differs = [Bool](repeating: false, count: w * h)
+        for y in 0..<h { for x in 0..<w {
+            let x0 = max(x - reach, 0), x1 = min(x + reach + 1, w), y0 = max(y - reach, 0), y1 = min(y + reach + 1, h)
+            let sum = total[y1 * (w + 1) + x1] - total[y0 * (w + 1) + x1] - total[y1 * (w + 1) + x0] + total[y0 * (w + 1) + x0]
+            differs[y * w + x] = abs(light[y * w + x] - sum / Double((x1 - x0) * (y1 - y0))) > 28
+        } }
+        var found: [(rect: CGRect, clarity: Double)] = []
+        for start in differs.indices where differs[start] {
+            var queue = [start], spots: [Int] = [], x0 = w, x1 = 0, y0 = h, y1 = 0
+            differs[start] = false
+            while let i = queue.popLast() {
+                let x = i % w, y = i / w
+                spots.append(i)
+                x0 = min(x0, x); x1 = max(x1, x + 1); y0 = min(y0, y); y1 = max(y1, y + 1)
+                for ny in max(y - 2, 0)...min(y + 2, h - 1) {
+                    for nx in max(x - 2, 0)...min(x + 2, w - 1) where differs[ny * w + nx] {
+                        differs[ny * w + nx] = false
+                        queue.append(ny * w + nx)
+                    }
+                }
+            }
+            let size = max(x1 - x0, y1 - y0)
+            guard spots.count >= 6, size <= long / 10, x0 > 1, y0 > 1, x1 < w - 1, y1 < h - 1 else { continue }
+            let gap = max(size * 7 / 10, long / 50)
+            var around = Spread()
+            for y in max(y0 - gap, 0)..<min(y1 + gap, h) {
+                for x in max(x0 - gap, 0)..<min(x1 + gap, w) where x < x0 - 2 || x >= x1 + 2 || y < y0 - 2 || y >= y1 + 2 { around.add(light[y * w + x]) }
+            }
+            guard around.count > 0 else { continue }
+            let strongest = spots.map { abs(light[$0] - around.mean) }.sorted().suffix(max(spots.count / 4, 3))
+            let contrast = strongest.reduce(0, +) / Double(strongest.count), clarity = contrast / max(around.deviation, 5)
+            guard contrast > 45, clarity > 6 else { continue }
+            found.append((CGRect(x: CGFloat(x0) / CGFloat(w), y: CGFloat(y0) / CGFloat(h), width: CGFloat(x1 - x0) / CGFloat(w), height: CGFloat(y1 - y0) / CGFloat(h)), clarity))
+        }
+        return found.sorted { $0.clarity > $1.clarity }.prefix(4).map(\.rect)
     }
 
     /// The colour most of a normalized, top-left rect really is, or nil when no strong one covers much of it.

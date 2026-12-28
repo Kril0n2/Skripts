@@ -189,6 +189,9 @@ final class CameraModel: NSObject, ObservableObject {
         session.addInput(input)
         if session.outputs.isEmpty {
             videoOutput.alwaysDiscardsLateVideoFrames = true
+            // Full-size frames, not screen-size ones: the scan looks for small, far-off things.
+            videoOutput.automaticallyConfiguresOutputBufferDimensions = false
+            videoOutput.deliversPreviewSizedOutputBuffers = false
             videoOutput.setSampleBufferDelegate(self, queue: videoQueue)
             if session.canAddOutput(videoOutput) { session.addOutput(videoOutput) }
             if session.canAddOutput(photoOutput) { session.addOutput(photoOutput) }
@@ -711,7 +714,7 @@ extension CameraModel: AVCaptureVideoDataOutputSampleBufferDelegate {
         if let scan {
             self.scan = nil
             // Search a copy on its own queue, so the camera never has to wait for it.
-            let still = Renderer.thumbnail(CIImage(cvPixelBuffer: frame), longSide: 2400)
+            let still = Renderer.thumbnail(CIImage(cvPixelBuffer: frame), longSide: 3200)
             let id = scanID
             DispatchQueue.main.async { self.turn = Turn() }
             scanQueue.async {

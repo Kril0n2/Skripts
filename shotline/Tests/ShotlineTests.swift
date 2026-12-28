@@ -209,6 +209,21 @@ final class ShotlineTests: XCTestCase {
         XCTAssertTrue(Pixels(buoy).pops().isEmpty)   // orange everywhere doesn't stand out
     }
 
+    func testATinyPlaneInThePlainSkyIsFound() throws {
+        let sky = CIImage(color: CIColor(red: 0.3, green: 0.5, blue: 0.7)).cropped(to: CGRect(x: 0, y: 0, width: 600, height: 800))
+        let plane = CIImage(color: .white).cropped(to: CGRect(x: 300, y: 400, width: 18, height: 10))
+        let found = Pixels(plane.composited(over: sky), longSide: 400).loners()
+        XCTAssertEqual(found.count, 1)
+        let r = try XCTUnwrap(found.first)
+        XCTAssertEqual(r.midX, 0.515, accuracy: 0.01)
+        XCTAssertEqual(r.midY, 0.494, accuracy: 0.01)
+        XCTAssertTrue(Pixels(sky, longSide: 400).loners().isEmpty)
+        // The search tries framing it tightly, and tight details elsewhere.
+        let whole = CGRect(x: 0, y: 0, width: 1, height: 1)
+        XCTAssertTrue(BestShot.candidates(subjects: [r], in: whole, aspect: 0.75, minWidth: 0.05).contains { $0.contains(r) && $0.width < 0.1 })
+        XCTAssertTrue(BestShot.candidates(subjects: [], in: whole, aspect: 0.75, minWidth: 0.05).contains { $0.width < 0.15 })
+    }
+
     func testSpecsAndDateFrames() {
         let tags: [String: Any] = [
             kCGImagePropertyTIFFDictionary as String: [kCGImagePropertyTIFFModel as String: "iPhone 18 Pro"],
