@@ -882,7 +882,8 @@ enum Enhancer {
         let before = Pixels(small).light(in: whole)
         var best = (edits: base, score: -Double.infinity)
         for auto in [1, 0.5] {
-            for look in [Look.cine, .honey, .sienna, .arctic, .dusk, .moss] {
+            // No .dusk: it turns greys and skies purple, and the score below likes that far too much.
+            for look in [Look.cine, .honey, .sienna, .arctic, .moss] {
                 var e = base
                 e.auto = auto; e.look = look; e.strength = 0.45
                 let graded = Renderer.render(small, e), after = Pixels(graded).light(in: whole)

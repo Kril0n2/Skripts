@@ -313,6 +313,7 @@ final class ShotlineTests: XCTestCase {
     func testTheEnhancedCopyIsAlwaysGraded() {
         XCTAssertNotEqual(Enhancer.best(for: gray, style: .original).look, .original)
         XCTAssertEqual(Enhancer.best(for: gray, style: .noir).look, .noir)
+        XCTAssertNotEqual(Enhancer.best(for: gray, style: .original).look, .dusk, "a purple cast on grey")
     }
 
     func testATinyPlaneInThePlainSkyIsFound() throws {
