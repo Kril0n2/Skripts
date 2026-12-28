@@ -13,6 +13,30 @@ if CommandLine.arguments.dropFirst().first == "--taste" {
     exit(0)
 }
 
+/// One framing with everything measured about it, as a line of JSON.
+func line(_ name: String, _ c: CGRect, _ m: [String: Double], _ looks: Double) -> String {
+    let all = m.map { "\"\($0.key)\":\(String(format: "%.3f", $0.value))" }.joined(separator: ",")
+    return String(format: "{\"photo\":\"%@\",\"crop\":[%.4f,%.4f,%.4f,%.4f],\"looks\":%.4f,\"m\":{%@}}", name, c.minX, c.minY, c.width, c.height, looks, all)
+}
+
+// `--framings list folder` measures the framings in the list (photo, then x,y,width of each), for comparing with ones people picked.
+if CommandLine.arguments.dropFirst().first == "--framings" {
+    let list = (try? String(contentsOfFile: CommandLine.arguments[2], encoding: .utf8)) ?? ""
+    for row in list.split(separator: "\n") {
+        let parts = row.split(separator: " "), name = String(parts[0])
+        let crops = parts.dropFirst().map { part -> CGRect in
+            let v = part.split(separator: ",").compactMap { Double($0) }
+            return CGRect(x: v[0], y: v[1], width: v[2], height: v[2])
+        }
+        let url = URL(filePath: CommandLine.arguments[3]).appending(path: name + ".jpg")
+        guard let image = (try? Data(contentsOf: url)).flatMap(Renderer.load) else { print("BESTSHOT cannot read \(name)"); continue }
+        let full = CGRect(x: 0, y: 0, width: 1, height: 1)
+        _ = BestShot.find(in: image, visible: full, aspect: image.extent.width / image.extent.height, zoomRoom: 20, only: crops,
+                          trace: { print("FRAMING " + line(name, $0, $1, $2)) })
+    }
+    exit(0)
+}
+
 for path in CommandLine.arguments.dropFirst() {
     let url = URL(filePath: path), name = url.lastPathComponent
     guard let image = (try? Data(contentsOf: url)).flatMap(Renderer.load) else { print("BESTSHOT cannot read \(name)"); continue }
@@ -20,10 +44,7 @@ for path in CommandLine.arguments.dropFirst() {
     let start = Date()
     let full = CGRect(x: 0, y: 0, width: 1, height: 1)
     let shots = BestShot.find(in: image, visible: full, aspect: image.extent.width / image.extent.height, zoomRoom: 20, budget: 45, tries: 200,
-                              trace: { c, m, looks in
-                                  let all = m.map { "\"\($0.key)\":\(String(format: "%.3f", $0.value))" }.joined(separator: ",")
-                                  traced.append(String(format: "{\"photo\":\"%@\",\"crop\":[%.4f,%.4f,%.4f,%.4f],\"looks\":%.4f,\"m\":{%@}}", name, c.minX, c.minY, c.width, c.height, looks, all))
-                              },
+                              trace: { traced.append(line(name, $0, $1, $2)) },
                               spotted: { print("BESTSHOT  \(name) spotted \($0.map(\.name))") })
     let took = Date().timeIntervalSince(start)
     for (i, r) in shots.enumerated() {

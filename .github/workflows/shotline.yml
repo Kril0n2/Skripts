@@ -7,6 +7,7 @@ permissions:
   contents: read
 jobs:
   judge:
+    if: ${{ !contains(github.event.head_commit.message, '[framings only]') }}
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
@@ -64,8 +65,25 @@ jobs:
         with:
           name: picks-${{ matrix.os }}
           path: shotline/out
+  # Measures the framings people were asked to choose between.
+  framings:
+    runs-on: ${{ matrix.os }}
+    strategy:
+      matrix:
+        os: [macos-26, macos-15]
+    timeout-minutes: 25
+    defaults:
+      run:
+        working-directory: shotline
+    steps:
+      - uses: actions/checkout@v4
+      - run: |
+          mkdir framings
+          cut -d' ' -f1 Tools/framings.txt | xargs -P 8 -I{} curl -fsSL --retry 3 -o framings/{}.jpg https://open-images-dataset.s3.amazonaws.com/validation/{}.jpg
+          swiftc -O -swift-version 5 -target arm64-apple-macosx15.0 Sources/{Geometry,Renderer,Beauty,BestShot,Taste,BestFrame}.swift Tools/main.swift -o judge
+          ./judge --framings Tools/framings.txt framings
   build:
-    if: ${{ !contains(github.event.head_commit.message, '[judge only]') }}
+    if: ${{ !contains(github.event.head_commit.message, ' only]') }}
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false

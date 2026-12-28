@@ -27,7 +27,7 @@ enum BestShot {
     /// Up to three different shots, best first. Rects are normalized with a top-left origin.
     /// `visible` is the part of the image on screen, `aspect` is width / height of the photo,
     /// `zoomRoom` is how much further the camera can zoom, `pitch` how many degrees it points up (or down, below zero).
-    static func find(in image: CIImage, visible: CGRect, aspect: CGFloat, zoomRoom: CGFloat, pitch: Double? = nil, taste: Taste = Taste(), budget: TimeInterval = 8, tries: Int = 90,
+    static func find(in image: CIImage, visible: CGRect, aspect: CGFloat, zoomRoom: CGFloat, pitch: Double? = nil, taste: Taste = Taste(), budget: TimeInterval = 8, tries: Int = 90, only: [CGRect] = [],
                      trace: ((CGRect, [String: Double], Double) -> Void)? = nil, progress: (String) -> Void = { _ in }, spotted: ([Spotted]) -> Void = { _ in }) -> [Result] {
         let start = Date()
         let size = image.extent.size
@@ -105,6 +105,8 @@ enum BestShot {
             if liking > 0 { score += liking * min(max(2 * (taste.score(Taste.look(of: picture)) - usual), -1), 1) }
             return Scored(crop: crop, score: score, looks: looks)
         }
+        // For tuning: just score these framings.
+        if !only.isEmpty { only.forEach { _ = judged(scaled($0, by: size), 0) }; return [] }
         func timeLeft(_ share: Double) -> Bool { Date().timeIntervalSince(start) < budget * share }
 
         // 1. The cheap rules rank everything; the photo-quality model then judges a varied set of leaders.
