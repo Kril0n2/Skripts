@@ -96,13 +96,16 @@ enum BestShot {
         }
         func rules(_ crop: CGRect) -> Double { measures(crop).reduce(0) { $0 + $1.value * (weights[$1.key] ?? 0) } }
         // Compared with the whole view, so ratings only say which part of it to pick.
-        let liking = taste.ratings.isEmpty ? 0 : 0.5 * taste.trust, usual = liking > 0 ? taste.score(Taste.look(of: cut(area, from: image))) : 0
+        let wholeLook = Taste.look(of: cut(area, from: image))
+        let liking = taste.ratings.isEmpty ? 0 : 0.5 * taste.trust, usual = liking > 0 ? taste.score(wholeLook) : 0
         func judged(_ crop: CGRect, _ rules: Double) -> Scored {
             let picture = Renderer.thumbnail(cut(crop, from: image), longSide: 384)
             let looks = appeal(of: picture)
             trace?(scaled(crop, by: unit), measures(crop), looks)
             var score = rules + beauty * looks
-            if liking > 0 { score += liking * min(max(2 * (taste.score(Taste.look(of: picture)) - usual), -1), 1) }
+            let look = Taste.look(of: picture)
+            score += Taste.lean(look, from: wholeLook)
+            if liking > 0 { score += liking * min(max(2 * (taste.score(look) - usual), -1), 1) }
             return Scored(crop: crop, score: score, looks: looks)
         }
         // For tuning: just score these framings.
@@ -159,7 +162,7 @@ enum BestShot {
                     let crop = fitted(width: from.width * (1 + grow * step), center: center, in: area, aspect: aspect, minWidth: minWidth)
                     let r = rules(crop)
                     // The model and the ratings can only add so much, so skip what cannot win.
-                    guard r + beauty + liking > finalists[i].score else { continue }
+                    guard r + beauty + 0.3 + liking > finalists[i].score else { continue }
                     let tried = judged(crop, r)
                     if tried.score > finalists[i].score { finalists[i] = tried }
                 }

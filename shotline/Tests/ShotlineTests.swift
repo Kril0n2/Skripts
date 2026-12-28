@@ -249,6 +249,19 @@ final class ShotlineTests: XCTestCase {
         XCTAssertGreaterThan(Pixels(land).layout(in: whole).depth, 0.8)
     }
 
+    func testFavouritesOnlyNudge() {
+        let flat = [Float](repeating: 0, count: 768)
+        var strongest = 0.0
+        for i in 0..<768 {
+            var look = flat
+            look[i] = 100
+            strongest = max(strongest, abs(Taste.lean(look, from: flat)))
+        }
+        XCTAssertEqual(strongest, 0.3, accuracy: 0.001)            // it's loaded, and capped
+        XCTAssertEqual(Taste.lean(flat, from: flat), 0)
+        XCTAssertEqual(Taste.lean([1, 2], from: flat), 0)          // another kind of fingerprint
+    }
+
     func testNatureMood() {
         XCTAssertGreaterThan(Pixels.mood(dark: 0.25, contrast: 0.23, chroma: 0.12), Pixels.mood(dark: 0, contrast: 0.15, chroma: 0.3))
         XCTAssertEqual(Pixels.mood(dark: 0.8, contrast: 0.2, chroma: 0.1), 0)   // just black
