@@ -30,6 +30,13 @@ if CommandLine.arguments.dropFirst().first == "--framings" {
         }
         let url = URL(filePath: CommandLine.arguments[3]).appending(path: name + ".jpg")
         guard let image = (try? Data(contentsOf: url)).flatMap(Renderer.load) else { print("BESTSHOT cannot read \(name)"); continue }
+        // Vision's fingerprint of each, squeezed to a byte a number, for learning what the picked ones have in common.
+        for c in crops {
+            let e = image.extent, picture = image.cropped(to: CGRect(x: c.minX * e.width, y: (1 - c.maxY) * e.height, width: c.width * e.width, height: c.height * e.height))
+            let look = Taste.look(of: picture), top = look.map(abs).max() ?? 1
+            print("LOOK \(name) \(c.minX),\(c.minY),\(c.width) \(Data(look.map { UInt8(bitPattern: Int8($0 / top * 127)) }).base64EncodedString())")
+        }
+        guard crops.count > 1 else { continue }
         let full = CGRect(x: 0, y: 0, width: 1, height: 1)
         _ = BestShot.find(in: image, visible: full, aspect: image.extent.width / image.extent.height, zoomRoom: 20, only: crops,
                           trace: { print("FRAMING " + line(name, $0, $1, $2)) })

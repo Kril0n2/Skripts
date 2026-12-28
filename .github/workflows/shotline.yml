@@ -69,6 +69,7 @@ jobs:
   framings:
     runs-on: ${{ matrix.os }}
     strategy:
+      fail-fast: false
       matrix:
         os: [macos-26, macos-15]
     timeout-minutes: 25
@@ -79,7 +80,12 @@ jobs:
       - uses: actions/checkout@v4
       - run: |
           mkdir framings
-          cut -d' ' -f1 Tools/framings.txt | xargs -P 8 -I{} curl -fsSL --retry 3 -o framings/{}.jpg https://open-images-dataset.s3.amazonaws.com/validation/{}.jpg
+          grep -oE '^[0-9a-f]{16} ' Tools/framings.txt | xargs -P 8 -I{} curl -fsSL --retry 3 -o framings/{}.jpg https://open-images-dataset.s3.amazonaws.com/validation/{}.jpg
+          get() { curl -fsSL --retry 3 -o framings/$1.jpg $2; }
+          get golden_gate https://raw.githubusercontent.com/jcjohnson/neural-style/master/examples/inputs/golden_gate.jpg
+          get china https://raw.githubusercontent.com/scikit-learn/scikit-learn/main/sklearn/datasets/images/china.jpg
+          for n in 08 22 24; do get k$n https://raw.githubusercontent.com/MohamedBakrAli/Kodak-Lossless-True-Color-Image-Suite/master/PhotoCD_PCD0992/$n.png; done
+          for n in 1 3 31; do get city$n https://raw.githubusercontent.com/luanfujun/deep-photo-styletransfer/master/examples/input/in$n.png; done
           swiftc -O -swift-version 5 -target arm64-apple-macosx15.0 Sources/{Geometry,Renderer,Beauty,BestShot,Taste,BestFrame}.swift Tools/main.swift -o judge
           ./judge --framings Tools/framings.txt framings
   build:

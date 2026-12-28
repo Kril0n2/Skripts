@@ -27,6 +27,7 @@ struct Taste {
 
     static func look(of image: CIImage) -> [Float] {
         let request = VNGenerateImageFeaturePrintRequest()
+        request.revision = VNGenerateImageFeaturePrintRequestRevision2   // fingerprints only compare within one version
         try? VNImageRequestHandler(ciImage: Renderer.thumbnail(image, longSide: 384)).perform([request])
         guard let print = request.results?.first, print.elementType == .float else { return [] }
         let values = print.data.withUnsafeBytes { Array($0.bindMemory(to: Float.self)) }
