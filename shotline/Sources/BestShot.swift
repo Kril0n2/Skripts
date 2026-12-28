@@ -50,9 +50,12 @@ enum BestShot {
             .filter { area.intersection($0.rect).width > 0 }
         let lines = pixels.leadingLines(), horizon = pixels.horizon()
         // The most beautiful picture wins, whether or not there's anyone in it.
-        let beauty = 1.2
+        let beauty = 1.35
         let unit = CGSize(width: 1 / size.width, height: 1 / size.height)
         let minWidth = area.width / max(zoomRoom, 1.2)
+
+        let big = found.map { $0.rect.intersection(area) }.filter { $0.width * $0.height > 0.2 * area.width * area.height }
+            .max { $0.width * $0.height < $1.width * $1.height }
 
         /// Every rule of composition, measured. What each is worth is in `weights`.
         func measures(_ crop: CGRect) -> [String: Double] {
@@ -75,6 +78,8 @@ enum BestShot {
                 m["symmetry"] = symmetry
                 m["balance"] = layout.balance
             }
+            // Cutting into the one big thing in view, like a plate or a car, unless something small in the shot clearly stands out.
+            if let big { m["keepsBig"] = (Double(cover(of: big, by: crop)) - 1) * (1 - m["standsOut", default: 0]) }
             // A skyline or shore belongs on a third, not across the middle or along the edge.
             if let horizon, small.minY < horizon, small.maxY > horizon {
                 let y = Double((horizon - small.minY) / small.height)
@@ -206,11 +211,11 @@ enum BestShot {
         }
     }
 
-    /// What each measure is worth. Tuned by looking at what it picks from some sixty public photos (Tools/main.swift).
+    /// What each measure is worth. Fitted to hand-marked framings of 81 public photos.
     static let weights: [String: Double] = [
-        "framed": 0.6, "drawn": 0.45, "share": -0.225, "light": 1, "placed": 0.25, "horizon": 0.15, "symmetry": 0.12, "balance": 0.08,
-        "lines": 0.2, "tiny": 0.2, "space": 0.25, "pattern": 0.12, "depth": 0.12, "odd": 0.08, "standsOut": 0.1, "harmony": 0.08,
-        "diagonal": 0.06, "sides": -0.08, "gaze": 0.15, "headroom": 0.12, "eyes": 0.1, "joints": -0.2, "throughHead": -0.1,
+        "framed": 0.81, "drawn": 0.55, "share": -0.23, "light": 1.1, "placed": 0.33, "horizon": 0.13, "symmetry": 0.12, "balance": 0.08,
+        "lines": 0.2, "tiny": 0.21, "space": 0.19, "pattern": 0.12, "depth": 0.1, "odd": 0.09, "standsOut": 0.1, "harmony": 0.07,
+        "diagonal": 0.06, "sides": -0.08, "gaze": 0.15, "headroom": 0.12, "eyes": 0.1, "joints": -0.2, "throughHead": -0.1, "keepsBig": 0.31,
     ]
 
     struct People {
