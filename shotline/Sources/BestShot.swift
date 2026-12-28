@@ -43,7 +43,8 @@ enum BestShot {
             return thing(in: cut(near.intersection(CGRect(origin: .zero, size: size)), from: image)) != nil
         }.map { Subject(rect: $0, weight: 0.35) }
         let everything = Array(distinct(scene.subjects + lone + pops + closeUps(of: image, havePeople: scene.subjects.contains { $0.name == "person" })).prefix(12))
-        spotted(names(of: everything, in: image, size: size))
+        let named = names(of: everything, in: image, size: size)
+        spotted(named)
         let loneRects = lone.map { scaled($0.rect, by: size) }
         let found = everything
             .map { Subject(rect: scaled($0.rect, by: size), weight: $0.weight, name: $0.name, color: $0.color) }
@@ -112,8 +113,8 @@ enum BestShot {
         var wide = different(ranked.filter { !isDetail($0.crop) }, overlap: 0.8, limit: tries * 2 / 3)[...]
         var tight = different(ranked.filter { isDetail($0.crop) }, overlap: 0.5, limit: tries / 3)[...]
         // Buildings and bridges: a bold slice of lines and colour can beat the whole thing, so try those as the details instead.
-        let slicesWell = !found.contains { !$0.name.isEmpty && $0.weight >= 0.3 } && isStructure(image)
-        func isSlice(_ crop: CGRect) -> Bool { crop.width > area.width * 0.15 && crop.width < area.width * 0.5 }
+        let slicesWell = !found.contains { !$0.name.isEmpty && $0.weight >= 0.3 } && isStructure(image, with: named.map { $0.name.lowercased() })
+        func isSlice(_ crop: CGRect) -> Bool { crop.width > area.width * 0.3 && crop.width < area.width * 0.5 }
         func boldness(_ crop: CGRect, looks: Double) -> Double? {
             let small = scaled(crop, by: unit)
             return bold(pixels.layout(in: small), light: pixels.light(in: small).score, looks: looks)
@@ -180,9 +181,12 @@ enum BestShot {
         let sorted = finalists.sorted { $0.score > $1.score }
         let worthShowing = different(sorted, overlap: 0.35, limit: 3).enumerated()
             .filter { $0.offset == 0 || $0.element.score > max(sorted[0].score - 0.45, 0.4) }.map(\.element)
-        // A bold slice goes first, with the wider views after it.
+        // A bold slice goes first, with the wider views after it. Without one, a structure looks best whole.
         var offered = worthShowing
         if let slice { offered = [slice.shot] + worthShowing.filter { similarity($0.crop, slice.shot.crop) < 0.35 }.prefix(2) }
+        if slicesWell, slice == nil, let whole = pool.filter({ $0.crop.width > area.width * 0.85 }).max(by: { $0.score < $1.score }) {
+            offered = [whole] + worthShowing.filter { similarity($0.crop, whole.crop) < 0.35 }.prefix(2)
+        }
         return offered.enumerated().compactMap { rank, shot in
             let isBold = slice != nil && rank == 0, isExtra = rank > (slice == nil ? 0 : 1)
             let whole = found.filter { shot.crop.contains($0.rect) }
@@ -254,19 +258,21 @@ enum BestShot {
         "diagonal": 0.06, "sides": -0.08, "gaze": 0.15, "headroom": 0.12, "eyes": 0.1, "joints": -0.2, "throughHead": -0.1, "keepsBig": 0.31,
     ]
 
-    /// How striking a slice of a building or bridge is: slanted lines, matching or opposite colours, good light. Nil when it's plain.
+    /// How striking a slice of a building or bridge is: the structure to one side with a view past it, slanted lines, matching or
+    /// opposite colours, and depth or a really good look. Nil when the whole view is better. From the user's own favourites.
     static func bold(_ layout: Pixels.Layout, light: Double, looks: Double) -> Double? {
-        guard layout.diagonal > 0.3, layout.harmony > 0.5, layout.space < 0.8, looks > 0.45 else { return nil }
-        return 1.35 * looks + 1.1 * light + 0.6 * layout.diagonal + 0.3 * layout.harmony + 0.2 * layout.pattern
+        guard layout.diagonal > 0.3, layout.harmony > 0.5, looks > 0.3, layout.oneSided > 0.32, layout.space < 0.6, layout.depth > 0.7 || looks > 0.7 else { return nil }
+        return 1.35 * looks + 1.1 * light + 0.6 * layout.diagonal + 0.3 * layout.harmony + 0.6 * layout.depth + 0.4 * min(layout.oneSided, 0.5)
     }
 
     /// The scene is of a building or bridge, not a far-off lighthouse, or a street with a car in front.
-    private static func isStructure(_ image: CIImage) -> Bool {
+    private static func isStructure(_ image: CIImage, with things: [String]) -> Bool {
         let request = VNClassifyImageRequest()
         try? VNImageRequestHandler(ciImage: Renderer.thumbnail(image, longSide: 1024)).perform([request])
         let seen = Dictionary((request.results ?? []).map { ($0.identifier, $0.confidence) }) { a, _ in a }
         func has(_ names: [String]) -> Bool { names.contains { seen[$0, default: 0] > 0.4 } }
-        return has(["building", "bridge", "cityscape", "skyscraper", "arch", "dome", "smokestack", "roof", "domicile", "apartment", "castle", "tower", "house"])
+        let kinds = ["building", "bridge", "cityscape", "skyscraper", "arch", "dome", "smokestack", "roof", "domicile", "apartment", "castle", "tower", "house", "barn"]
+        return (has(kinds) || things.contains(where: kinds.contains))
             && !has(["lighthouse", "people", "animal", "food", "vehicle"])
     }
 

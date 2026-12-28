@@ -143,6 +143,7 @@ struct Pixels {
         var depth = 0.0     // 0...1: a detailed foreground, then a middle, then a background, each unlike the next
         var harmony = 0.0   // 0...1: the colours are neighbours, or opposites like orange and blue
         var balance = 0.0   // 0...1: about as much going on at the left as at the right
+        var oneSided = 0.0  // 0...1: more going on at one side than the other
         var diagonal = 0.0  // 0...1: slanted edges, which feel livelier than level ones
         var messySides = 0.0 // 0...1: things sliced through by the left or right edge
     }
@@ -204,7 +205,10 @@ struct Pixels {
             }
         }
         if edges > 0 { out.diagonal = ramp(slanted / edges, from: 0.2, to: 0.45) }
-        if max(left, right) > 0 { out.balance = ramp(min(left, right) / max(left, right), from: 0.3, to: 0.75) }
+        if max(left, right) > 0 {
+            out.oneSided = 1 - min(left, right) / max(left, right)
+            out.balance = ramp(1 - out.oneSided, from: 0.3, to: 0.75)
+        }
         var first = Spread(), last = Spread()
         for v in 0..<down { first.add(grid[v * across]); last.add(grid[v * across + across - 1]) }
         out.messySides = 0.5 * min(first.deviation / 60, 1) + 0.5 * min(last.deviation / 60, 1)

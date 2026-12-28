@@ -251,9 +251,14 @@ final class ShotlineTests: XCTestCase {
 
     func testBoldSlicesNeedLinesAndColor() throws {
         var layout = Pixels.Layout()
-        layout.diagonal = 0.49; layout.harmony = 0.99
-        let liked = try XCTUnwrap(BestShot.bold(layout, light: 0.27, looks: 0.7))
-        XCTAssertLessThan(try XCTUnwrap(BestShot.bold(layout, light: 0.27, looks: 0.5)), liked)
+        layout.diagonal = 0.49; layout.harmony = 0.99; layout.oneSided = 0.5
+        let liked = try XCTUnwrap(BestShot.bold(layout, light: 0.27, looks: 0.74))
+        XCTAssertNil(BestShot.bold(layout, light: 0.27, looks: 0.6))   // flat, and not special enough
+        layout.depth = 0.9
+        XCTAssertGreaterThan(try XCTUnwrap(BestShot.bold(layout, light: 0.27, looks: 0.74)), liked)
+        layout.oneSided = 0.05
+        XCTAssertNil(BestShot.bold(layout, light: 0.27, looks: 0.74))  // no view past it
+        layout.oneSided = 0.5
         XCTAssertNil(BestShot.bold(layout, light: 0.27, looks: 0.2))   // doesn't look good
         layout.diagonal = 0.1
         XCTAssertNil(BestShot.bold(layout, light: 0.27, looks: 0.7))   // no strong lines
