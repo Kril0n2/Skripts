@@ -1,8 +1,9 @@
+import Accelerate
 import Combine
 import CoreImage
 import Vision
 
-/// What the user likes, learned from thumbs up and down. Stays on the phone.
+/// What the user likes, learned from the scenes they marked and their thumbs up and down. Ratings stay on the phone.
 struct Taste {
     struct Rating: Codable {
         var id: UUID
@@ -12,39 +13,51 @@ struct Taste {
 
     var ratings: [Rating] = []
 
-    /// How much the ratings may sway a shot: little at first, more as they add up.
-    var trust: Double { Double(ratings.count) / Double(ratings.count + 4) }
-
-    /// About -1...1: closer to the liked photos or to the disliked ones.
-    func score(_ look: [Float]) -> Double { near(look, liked: true) - near(look, liked: false) }
-
-    /// Likeness to the few most similar rated photos, so liking both beaches and alleys doesn't blur into neither.
-    private func near(_ look: [Float], liked: Bool) -> Double {
-        let best = ratings.filter { $0.liked == liked && $0.look.count == look.count }
-            .map { zip($0.look, look).reduce(0.0) { $0 + Double($1.0 * $1.1) } }.sorted(by: >).prefix(3)
-        return best.isEmpty ? 0 : best.reduce(0, +) / Double(best.count)
+    /// What the liked photos have in common and the disliked ones don't, as a direction among fingerprints.
+    /// Every thumb counts as much as one of the scenes marked by hand, and it's all learned afresh together (ridge regression).
+    var direction: [Float] {
+        let average = Favourites.average
+        let thumbs = ratings.filter { $0.look.count == average.count }
+            .map { $0.liked ? vDSP.subtract($0.look, average) : vDSP.subtract(average, $0.look) }
+        let rows = Favourites.marks + thumbs, n = rows.count
+        guard n > 0 else { return average.map { _ in 0 } }
+        var likeness = [[Float]](repeating: [Float](repeating: 0, count: n), count: n)
+        for i in 0..<n {
+            for j in 0...i {
+                likeness[i][j] = vDSP.dot(rows[i], rows[j])
+                likeness[j][i] = likeness[i][j]
+            }
+        }
+        let ridge = 2 * (0..<n).reduce(Float(0)) { $0 + likeness[$1][$1] } / Float(n)
+        for i in 0..<n { likeness[i][i] += ridge }
+        // Conjugate gradients: how much each row matters.
+        var share = [Float](repeating: 0, count: n), left = [Float](repeating: 1, count: n)
+        var step = left, size = vDSP.dot(left, left)
+        for _ in 0..<60 where size > 1e-6 {
+            let along = likeness.map { vDSP.dot($0, step) }
+            let pace = size / vDSP.dot(step, along)
+            share = vDSP.add(share, vDSP.multiply(pace, step))
+            left = vDSP.subtract(left, vDSP.multiply(pace, along))
+            let next = vDSP.dot(left, left)
+            step = vDSP.add(left, vDSP.multiply(next / size, step))
+            size = next
+        }
+        var sum = [Float](repeating: 0, count: average.count)
+        for i in 0..<n { sum = vDSP.add(sum, vDSP.multiply(share[i], rows[i])) }
+        let length = vDSP.dot(sum, sum).squareRoot()
+        return length > 0 ? vDSP.multiply(2.981 / length, sum) : sum
     }
 
-    /// What the user's favourites have in common, learned from 47 scenes they marked, as a direction among fingerprints.
-    /// On scenes left out of the learning, it raised the share of first choices they had picked from 40% to 47%.
-    private static let favourites: [Float] = (Data(base64Encoded: """
-        AAZh+Ayq8gDX+vr0/BgP//IM/+jm9RYCBv75WfwL/wUW9fb55ezZAfHn8Pwa9QSi6/QUAgcKFQnv8Qz2K+QDAuvuFvr8/dcG9AoB7REE+vEG3wke+gEJGf7w\
-        EPXyCQkO8/IaEv8I7gn59gTkEhPs+QLoEvMRJQ8Q9RH7CBD8DBMG6Q/m+PLXEggYFAD+/d78AwcGC+4XJvj4BvbyAvQR/f4B5+gF/979GPwYJOkS9QgD7xv6\
-        8e779f3tC//9EiElIu4P5/IIAvX67/nk+/AVCwQADAcGEfILAg3iCukNAPD2GBUL+fr9DN40+v70+eoJ8RcI3BD09Ar42/DqDvKz4gQDB/fKCQUKE/cE8vnm\
-        HBUK/g3+9gceBvERDuz71AIKBggCLCIq//vzEwvNAwTcDg4Q9uP1DuUGIS/v/e4HGAUZ/QAqDfH/AyEB5O0W//j0Dwr++xcS8voM/QEH/Bv7C/X5Dwfs8/sH\
-        An8I8QoFBgj4AA3oDgr2AQIM8wHpDBAk8QAbAQ3d8P0R7+/k+ewPBvoE+gEOFfDo+gAOCRbyAQsP/Ozr9At1DvcEDRkCBi71Ft/o/vXtBvz0CAHO+gLpBRf1\
-        BP8OBwAG/wbz7wsE8hQaAO0OIQ8V/7Xv/gfm8OT9BeIAO/kGBQQF5wbgDPcT+/38Bv38/AsEGQwcBvn3ARD0/BEFA/YMAwMDDAQb2vkQAvH9Dcvu/QkK7O71\
-        EB/s+/4GA/byACob7NkB+AQK8v38CfLkAvH2Hgbl2/cBDvAd4w3dC/YhDeD+++wJ+AUgCiDw7gD79hED5PABBQD06+bm7gUJAhzvEBH45w43BgkKDQvnCNHz\
-        /Tf51x0S2wTy//oD/iAU+RAN/hIBCvLr/gHd9PD4//4KAU8A6wMSBAL6AvQHGQrx+wD7DgACOO/z9CELBgf+/f4b//P/UAzY7wf26tMCANr5GEL6C/kNDe/5\
-        AP8c8xTsqd4J/QYS970NA/vr/P//5ujs7wEH7QUPDQIEA/cP9+j7D9vy5RAL/+4G
-        """) ?? Data()).map { Float(Int8(bitPattern: $0)) * 0.0051632 }
+    /// How much more to the user's taste this looks than the whole view does. Kept small, so good framing still decides.
+    static func lean(_ look: [Float], from whole: [Float], along direction: [Float]) -> Double {
+        guard look.count == direction.count, whole.count == direction.count else { return 0 }
+        return Double(min(max(vDSP.dot(direction, vDSP.subtract(look, whole)), -0.3), 0.3))
+    }
 
-    /// How much more this looks like the favourites than the whole view does. Kept small, so good framing still decides.
-    static func lean(_ look: [Float], from whole: [Float]) -> Double {
-        guard look.count == favourites.count, whole.count == favourites.count else { return 0 }
-        var sum: Float = 0
-        for i in favourites.indices { sum += favourites[i] * (look[i] - whole[i]) }
-        return Double(min(max(sum, -0.3), 0.3))
+    /// 0...1: how surely this is a shot that already got a thumbs down.
+    func rejects(_ look: [Float]) -> Double {
+        let closest = ratings.filter { !$0.liked && $0.look.count == look.count }.map { vDSP.dot($0.look, look) }.max() ?? 0
+        return Double(min(max((closest - 0.86) / 0.1, 0), 1))
     }
 
     static func look(of image: CIImage) -> [Float] {
@@ -83,7 +96,7 @@ final class TasteStore: ObservableObject {
                 let look = liked == nil ? [] : Taste.look(of: image)
                 DispatchQueue.main.async {
                     if let liked { self.add(Taste.Rating(id: id, liked: liked, look: look)) }
-                    else { self.taste.ratings.removeAll { $0.id == id }; self.save() }
+                    else { self.remove(id) }
                 }
             }
         }
@@ -95,6 +108,8 @@ final class TasteStore: ObservableObject {
         taste.ratings = Array((taste.ratings + [rating]).suffix(200))   // tastes change, so the oldest go first
         save()
     }
+
+    func remove(_ id: UUID) { taste.ratings.removeAll { $0.id == id }; save() }
 
     func forget() { taste.ratings = []; save() }
 

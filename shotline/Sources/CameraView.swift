@@ -268,6 +268,11 @@ struct CameraView: View {
                     .padding(.bottom, 14)
                 }
             }
+            .overlay(alignment: .trailing) {
+                if camera.phase == .guiding || camera.phase == .framed, camera.shots.indices.contains(camera.shotIndex) {
+                    ShotThumbs(liked: tastes.liked(camera.shots[camera.shotIndex].id) == true) { camera.rate(liked: $0) }
+                }
+            }
             .overlay(alignment: .bottom) { if isFree { zoomBar.padding(.bottom, 14) } }
             .clipped()
             .onGeometryChange(for: CGSize.self) { $0.size } action: { camera.previewSize = $0 }
@@ -551,4 +556,29 @@ private struct PreviewLayerView: UIViewRepresentable {
         return view
     }
     func updateUIView(_ view: Host, context: Context) {}
+}
+
+/// Thumbs for the shot in the frame. Down shows another one straight away.
+private struct ShotThumbs: View {
+    let liked: Bool
+    let rate: (Bool) -> Void
+
+    var body: some View {
+        VStack(spacing: 8) {
+            ForEach([true, false], id: \.self) { up in
+                Button { rate(up) } label: {
+                    Image(systemName: up ? "hand.thumbsup" : "hand.thumbsdown").symbolVariant(up && liked ? .fill : .none)
+                        .font(.body.weight(.semibold))
+                        .foregroundStyle(up && liked ? .accent : .white)
+                        .frame(width: 44, height: 44)
+                        .background(.black.opacity(0.55), in: .circle)
+                }
+                .accessibilityLabel(up ? "More shots like this" : "Not this one, show another")
+                .accessibilityAddTraits(up && liked ? .isSelected : [])
+            }
+        }
+        .buttonStyle(.plain)
+        .padding(8)
+        .sensoryFeedback(.selection, trigger: liked)
+    }
 }

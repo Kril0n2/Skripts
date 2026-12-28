@@ -249,19 +249,6 @@ final class ShotlineTests: XCTestCase {
         XCTAssertGreaterThan(Pixels(land).layout(in: whole).depth, 0.8)
     }
 
-    func testFavouritesOnlyNudge() {
-        let flat = [Float](repeating: 0, count: 768)
-        var strongest = 0.0
-        for i in 0..<768 {
-            var look = flat
-            look[i] = 100
-            strongest = max(strongest, abs(Taste.lean(look, from: flat)))
-        }
-        XCTAssertEqual(strongest, 0.3, accuracy: 0.001)            // it's loaded, and capped
-        XCTAssertEqual(Taste.lean(flat, from: flat), 0)
-        XCTAssertEqual(Taste.lean([1, 2], from: flat), 0)          // another kind of fingerprint
-    }
-
     func testNatureMood() {
         XCTAssertGreaterThan(Pixels.mood(dark: 0.25, contrast: 0.23, chroma: 0.12), Pixels.mood(dark: 0, contrast: 0.15, chroma: 0.3))
         XCTAssertEqual(Pixels.mood(dark: 0.8, contrast: 0.2, chroma: 0.1), 0)   // just black
@@ -476,16 +463,27 @@ final class ShotlineTests: XCTestCase {
         XCTAssertFalse(has(CGRect(x: 2, y: 250, width: 10, height: 25)))
     }
 
-    func testTasteLeansTowardsWhatIsLiked() {
-        func rating(_ liked: Bool, _ look: [Float]) -> Taste.Rating { Taste.Rating(id: UUID(), liked: liked, look: look) }
-        var taste = Taste(ratings: [rating(true, [1, 0, 0]), rating(false, [0, 1, 0])])
-        XCTAssertGreaterThan(taste.score([0.8, 0.6, 0]), 0)
-        XCTAssertLessThan(taste.score([0.6, 0.8, 0]), 0)
-        XCTAssertEqual(Taste().score([1, 0, 0]), 0)
-        let before = taste.trust
-        taste.ratings.append(rating(true, [0, 0, 1]))
-        XCTAssertGreaterThan(taste.trust, before)
-        XCTAssertGreaterThan(taste.score([0, 0, 1]), 0.4)
+    func testThumbsTurnTheTasteLearnedFromMarks() {
+        XCTAssertEqual(Favourites.marks.count, 59)
+        let average = Favourites.average, start = Taste().direction
+        XCTAssertGreaterThan(start.map(abs).max() ?? 0, 0)
+        // Something the marks say nothing about: thumbs up and down should pull it opposite ways.
+        var look = average
+        look[7] += 0.7
+        func lean(_ taste: Taste) -> Double { Taste.lean(look, from: average, along: taste.direction) }
+        let up = lean(Taste(ratings: [Taste.Rating(id: UUID(), liked: true, look: look)]))
+        let down = lean(Taste(ratings: [Taste.Rating(id: UUID(), liked: false, look: look)]))
+        XCTAssertGreaterThan(up, lean(Taste()))
+        XCTAssertLessThan(down, lean(Taste()))
+        XCTAssertLessThanOrEqual(abs(up), 0.3)
+        XCTAssertEqual(Taste.lean([1, 2], from: average, along: start), 0)   // another kind of fingerprint
+    }
+
+    func testARejectedShotIsRecognised() {
+        let taste = Taste(ratings: [Taste.Rating(id: UUID(), liked: false, look: [1, 0]), Taste.Rating(id: UUID(), liked: true, look: [0, 1])])
+        XCTAssertEqual(taste.rejects([1, 0]), 1)
+        XCTAssertEqual(taste.rejects([0.8, 0.6]), 0)
+        XCTAssertEqual(taste.rejects([0, 1]), 0)
     }
 
     func testRatingsAreKeptChangedAndForgotten() {

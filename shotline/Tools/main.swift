@@ -9,7 +9,8 @@ if CommandLine.arguments.dropFirst().first == "--taste" {
         (name: URL(filePath: path).lastPathComponent, look: (try? Data(contentsOf: URL(filePath: path))).flatMap(Renderer.load).map(Taste.look) ?? [])
     } }
     let taste = Taste(ratings: groups[0].map { Taste.Rating(id: UUID(), liked: true, look: $0.look) } + groups[1].map { Taste.Rating(id: UUID(), liked: false, look: $0.look) })
-    for x in groups[2] { print("BESTSHOT  taste \(x.name) \(taste.score(x.look))") }
+    let direction = taste.direction
+    for x in groups[2] { print("BESTSHOT  taste \(x.name) \(Taste.lean(x.look, from: Favourites.average, along: direction))") }
     exit(0)
 }
 

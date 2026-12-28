@@ -22,6 +22,8 @@ enum BestShot {
         var why = ""         // "Centered · fills the frame"
         var tip = ""         // shown once it's framed
         var move = ""        // "Crouch to its eye level": where to stand for a better one, when there's something to suggest
+        var look: [Float] = []   // its fingerprint, for learning from a thumb up or down
+        let id = UUID()
     }
 
     /// Up to three different shots, best first. Rects are normalized with a top-left origin.
@@ -95,18 +97,16 @@ enum BestShot {
             return m
         }
         func rules(_ crop: CGRect) -> Double { measures(crop).reduce(0) { $0 + $1.value * (weights[$1.key] ?? 0) } }
-        // Compared with the whole view, so ratings only say which part of it to pick.
+        // Compared with the whole view, so taste only says which part of it to pick.
         let wholeLook = Taste.look(of: cut(area, from: image))
-        let liking = taste.ratings.isEmpty ? 0 : 0.5 * taste.trust, usual = liking > 0 ? taste.score(wholeLook) : 0
+        let direction = taste.direction
         func judged(_ crop: CGRect, _ rules: Double) -> Scored {
             let picture = Renderer.thumbnail(cut(crop, from: image), longSide: 384)
             let looks = appeal(of: picture)
             trace?(scaled(crop, by: unit), measures(crop), looks)
-            var score = rules + beauty * looks
             let look = Taste.look(of: picture)
-            score += Taste.lean(look, from: wholeLook)
-            if liking > 0 { score += liking * min(max(2 * (taste.score(look) - usual), -1), 1) }
-            return Scored(crop: crop, score: score, looks: looks)
+            let score = rules + beauty * looks + Taste.lean(look, from: wholeLook, along: direction) - 0.8 * taste.rejects(look)
+            return Scored(crop: crop, score: score, looks: looks, look: look)
         }
         // For tuning: just score these framings.
         if !only.isEmpty { only.forEach { _ = judged(scaled($0, by: size), 0) }; return [] }
@@ -162,7 +162,7 @@ enum BestShot {
                     let crop = fitted(width: from.width * (1 + grow * step), center: center, in: area, aspect: aspect, minWidth: minWidth)
                     let r = rules(crop)
                     // The model and the ratings can only add so much, so skip what cannot win.
-                    guard r + beauty + 0.3 + liking > finalists[i].score else { continue }
+                    guard r + beauty + 0.3 > finalists[i].score else { continue }
                     let tried = judged(crop, r)
                     if tried.score > finalists[i].score { finalists[i] = tried }
                 }
@@ -173,7 +173,7 @@ enum BestShot {
         var slice: (shot: Scored, bold: Double)?
         if slicesWell {
             for s in pool where isSlice(s.crop) {
-                if let b = boldness(s.crop, looks: s.looks), b > slice?.bold ?? 0 { slice = (s, b) }
+                if taste.rejects(s.look) < 0.5, let b = boldness(s.crop, looks: s.looks), b > slice?.bold ?? 0 { slice = (s, b) }
             }
         }
         for step in [0.1, 0.05] as [CGFloat] {
@@ -182,7 +182,7 @@ enum BestShot {
                 let from = now.shot.crop, center = CGPoint(x: from.midX + dx * step * from.width, y: from.midY + dy * step * from.height)
                 let crop = fitted(width: from.width * (1 + grow * step), center: center, in: area, aspect: aspect, minWidth: minWidth)
                 let tried = judged(crop, rules(crop))
-                if isSlice(crop), let b = boldness(crop, looks: tried.looks), b > now.bold { slice = (tried, b) }
+                if isSlice(crop), taste.rejects(tried.look) < 0.5, let b = boldness(crop, looks: tried.looks), b > now.bold { slice = (tried, b) }
             }
         }
 
@@ -190,11 +190,11 @@ enum BestShot {
         let sorted = finalists.sorted { $0.score > $1.score }
         let worthShowing = different(sorted, overlap: 0.35, limit: 3).enumerated()
             .filter { $0.offset == 0 || $0.element.score > max(sorted[0].score - 0.45, 0.4) }.map(\.element)
-        // A bold slice goes first, with the wider views after it. Without one, a structure looks best whole.
+        // A bold slice goes first, with the wider views after it. Without one, the whole structure is always one of the choices.
         var offered = worthShowing
         if let slice { offered = [slice.shot] + worthShowing.filter { similarity($0.crop, slice.shot.crop) < 0.35 }.prefix(2) }
-        if slicesWell, slice == nil, let whole = pool.filter({ $0.crop.width > area.width * 0.85 }).max(by: { $0.score < $1.score }) {
-            offered = [whole] + worthShowing.filter { similarity($0.crop, whole.crop) < 0.35 }.prefix(2)
+        if slicesWell, slice == nil, let whole = pool.filter({ $0.crop.width > area.width * 0.85 && taste.rejects($0.look) < 0.5 }).max(by: { $0.score < $1.score }) {
+            if !worthShowing.contains(where: { similarity($0.crop, whole.crop) > 0.6 }) { offered = [worthShowing[0], whole] + worthShowing.dropFirst().prefix(1) }
         }
         return offered.enumerated().compactMap { rank, shot in
             let isBold = slice != nil && rank == 0, isExtra = rank > (slice == nil ? 0 : 1)
@@ -256,7 +256,7 @@ enum BestShot {
                                        light: light, color: color, tiny: tiny, lines: hasLines, also: also),
                           tip: faces == 0 && isCrowded(picture) ? "Wait for the crowd to thin out, then shoot." : color.isEmpty ? tip(for: Renderer.average(picture)) : "Let the \(color) stand out. Take the shot.",
                           move: move(sees: sees, main: tiny ? "" : main?.name ?? "", pitch: pitch, isBacklit: isBacklit, cannotFit: cannotFit,
-                                     isFar: area.width / shot.crop.width > zoomRoom / 2.5, lines: hasLines, frame: light.frame))
+                                     isFar: area.width / shot.crop.width > zoomRoom / 2.5, lines: hasLines, frame: light.frame), look: shot.look)
         }
     }
 
@@ -563,7 +563,7 @@ enum BestShot {
         "printed_page", "foliage", "sports_equipment", "recreation", "portal", "toy", "luggage", "bag",
     ]
 
-    struct Scored { var crop: CGRect; var score: Double; var looks = 0.0 }
+    struct Scored { var crop: CGRect; var score: Double; var looks = 0.0; var look: [Float] = [] }
 
     /// Keeps the order, dropping anything too similar to an earlier entry.
     static func different(_ list: [Scored], overlap limit: CGFloat, limit count: Int) -> [Scored] {

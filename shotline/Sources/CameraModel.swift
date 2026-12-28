@@ -386,6 +386,17 @@ final class CameraModel: NSObject, ObservableObject {
         show((shotIndex + 1) % shots.count)
     }
 
+    /// A thumb on the shot in the frame. Thumbs down swaps it for the next one right away; either way the next scan knows.
+    func rate(liked: Bool) {
+        guard phase == .guiding || phase == .framed, shots.indices.contains(shotIndex) else { return }
+        let shot = shots[shotIndex], store = TasteStore.shared
+        if liked, store.liked(shot.id) == true { return store.remove(shot.id) }
+        store.add(Taste.Rating(id: shot.id, liked: liked, look: shot.look))
+        guard !liked else { return }
+        shots.remove(at: shotIndex)
+        if phase == .guiding, !shots.isEmpty { show(shotIndex % shots.count) } else { endFraming(hint: "Got it. Tap ✦ for something else.") }
+    }
+
     private func show(_ index: Int) {
         shotIndex = index
         let result = shots[index]
